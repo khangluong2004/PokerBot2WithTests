@@ -9,17 +9,19 @@ namespace PokerBot2.GameSpace
     internal static class WinLoseRateCalculator
     {
         internal static Dictionary<int, (double, double)[]> winLoseRateByBoardByHand;
-        // Highest eval rank is the rank of royal flush
-        static readonly int HIGHEST_EVAL_RANK = Game.EvalHandRank(Game.EmptyHandKeyMask()
-            + Game.HandKeyMask(51) + Game.HandKeyMask(47) 
-            + Game.HandKeyMask(43) + Game.HandKeyMask(39) + Game.HandKeyMask(35) 
-            + Game.HandKeyMask(31) + Game.HandKeyMask(27));
+
+        // Game.EvalHandRank returns the value in the format: (type << 12) + (the position of the hand in that type),
+        // we can make the handValueToIndex denser by allocating each start position for each hand type
+        static readonly int[] TYPE_START = [-1, 0, 407, 1877, 2640, 3215, 3225, 4502, 4658, 4814];
+        // Convert the handRank to the TypeStart + the position for each type, to shrink down the size of the arr
+        private static int HandRankToHandValueToIndexArrIndex(int handRank) => TYPE_START[(handRank >> 12)] + (handRank & 0xFFF);  
+
         static WinLoseRateCalculator()
         {
             winLoseRateByBoardByHand = new(133_784_560); // 52C5 = 133_784_560
             // Malloc all the temp big arrays and reuse
             int[] allHandValues = new int[NUM_HANDS_PER_BOARD];
-            (int, int)[] handValueToIndex = new (int, int)[HIGHEST_EVAL_RANK + 1];
+            (int, int)[] handValueToIndex = new (int, int)[4825]; // 4824 unique card rank values
             BuildWinLoseRateByBoardByHand(0, -1, 0, 0, Game.EmptyHandKeyMask(), winLoseRateByBoardByHand, allHandValues, handValueToIndex);
         }
 
@@ -132,7 +134,7 @@ namespace PokerBot2.GameSpace
                     index++;
                 } while (index < NUM_HANDS_PER_BOARD && allHandValues[index] == allHandValues[index - 1]);
 
-                handValueToIndex[allHandValues[start]] = (start, index);
+                handValueToIndex[HandRankToHandValueToIndexArrIndex(allHandValues[start])] = (start, index);
             }
 
             (double, double)[] winLoseRatePerHand = new (double, double)[2602]; // 51 * 51 + 1 = 2602, due to ordered card
@@ -153,7 +155,7 @@ namespace PokerBot2.GameSpace
                     }
 
                     var handRank = Game.EvalHandRank(handKeyMask + Game.HandKeyMask(highCard));
-                    var (startCount, endCount) = handValueToIndex[handRank];
+                    var (startCount, endCount) = handValueToIndex[HandRankToHandValueToIndexArrIndex(handRank)];
                     Logger.DebugOnlyConsoleLog($"Board: {BoardIndexMaskToString(boardIndexMask)} Hand: {Game.CardToString(lowCard)}, {Game.CardToString(highCard)}, WinRate: {startCount * 1.0 / NUM_HANDS_PER_BOARD}, LoseRate: {(NUM_HANDS_PER_BOARD - endCount) * 1.0 / NUM_HANDS_PER_BOARD}");
                     winLoseRatePerHand[PerBoardHandKey(lowCard, highCard)] = (startCount * 1.0/NUM_HANDS_PER_BOARD, (NUM_HANDS_PER_BOARD - endCount) * 1.0/NUM_HANDS_PER_BOARD);
                 }
