@@ -6,7 +6,7 @@ using System.Runtime.Intrinsics;
 
 namespace PokerBot2.GameSpace
 {
-    internal static class WinLoseRateCalculator
+    internal static class WinLoseRateExactCalculator
     {
         internal static Dictionary<int, (double, double)[]> winLoseRateByBoardByHand;
 
@@ -14,11 +14,11 @@ namespace PokerBot2.GameSpace
         // we can make the handValueToIndex denser by allocating each start position for each hand type
         static readonly int[] TYPE_START = [-1, 0, 407, 1877, 2640, 3215, 3225, 4502, 4658, 4814];
         // Convert the handRank to the TypeStart + the position for each type, to shrink down the size of the arr
-        private static int HandRankToHandValueToIndexArrIndex(int handRank) => TYPE_START[(handRank >> 12)] + (handRank & 0xFFF);  
+        private static int HandRankToHandValueToIndexArrIndex(int handRank) => TYPE_START[(handRank >> 12)] + (handRank & 0xFFF);
 
-        static WinLoseRateCalculator()
+        static WinLoseRateExactCalculator()
         {
-            winLoseRateByBoardByHand = new(133_784_560); // 52C5 = 133_784_560
+            winLoseRateByBoardByHand = new(2_598_960); // 52C5 = 2_598_960
             // Malloc all the temp big arrays and reuse
             int[] allHandValues = new int[NUM_HANDS_PER_BOARD];
             (int, int)[] handValueToIndex = new (int, int)[4825]; // 4824 unique card rank values

@@ -12,7 +12,7 @@ Console.WriteLine($"Warm-up to build/load the rank tables: {Game.EvalHandRank(Ga
 
 // Test the WinRateCalc
 Span<int> testBoard = [1, 2, 3, 4, 5];
-Console.WriteLine($"Test win-rate calc {WinLoseRateCalculator.GetWinLoseRateHeadup(testBoard, 0, 50)}");
+Console.WriteLine($"Test win-rate calc {WinLoseRateExactCalculator.GetWinLoseRateHeadup(testBoard, 0, 50)}");
 
 Logger.DebugOnlyConsoleLog("Test play: Human player vs human player");
 Arena arena = new(2, [new HumanPlayer(1), new RandomPlayer(2)]);
