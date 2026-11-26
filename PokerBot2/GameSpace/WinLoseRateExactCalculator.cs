@@ -19,7 +19,7 @@ namespace PokerBot2.GameSpace
 
         static WinLoseRateExactCalculator()
         {
-            winLoseRateByBoardByHand = new(134_459); // 52C5 = 2_598_960, but if the specific suit is ignored, then only 134_459 suits available
+            winLoseRateByBoardByHand = new(6_009_159); // 52C7 = 133_784_560, but if the specific suit is ignored, then only 6_009_159 slots needed
             // Malloc all the temp big arrays and reuse
             int[] allHandValues = new int[NUM_HANDS_PER_RIVER];
             (int, int)[] handValueToIndex = new (int, int)[4825]; // 4824 unique card rank values
@@ -38,12 +38,22 @@ namespace PokerBot2.GameSpace
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void SortAscend(ref ulong var1, ref ulong var2)
+        private static void SortAscend<T>(ref T var1, ref T var2) 
+            where T: IComparisonOperators<T, T, bool>
         {
             if (var1 > var2)
             {
                 (var2, var1) = (var1, var2);
             }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void FastSort4Elems<T>(ref T var1, ref T var2,  ref T var3, ref T var4)
+            where T : IComparisonOperators<T, T, bool>
+        {
+            SortAscend(ref var1, ref var2); SortAscend(ref var3, ref var4);
+            SortAscend(ref var1, ref var3); SortAscend(ref var2, ref var4);
+            SortAscend(ref var2, ref var3);
         }
 
         internal static ulong SuitMaskToUnsuitMask(ulong suitMask)
@@ -53,9 +63,7 @@ namespace PokerBot2.GameSpace
             var k3 = (suitMask >> 32) & 0xFFFF;
             var k4 = (suitMask >> 48) & 0xFFFF;
 
-            SortAscend(ref k1, ref k2); SortAscend(ref k3, ref k4);
-            SortAscend(ref k1, ref k3); SortAscend(ref k2, ref k4);
-            SortAscend(ref k2, ref k3);
+            FastSort4Elems<ulong>(ref k1, ref k2, ref k3, ref k4);
 
             return (k1 << 48) | (k2 << 32) | (k3 << 16) | (k4);
         }
@@ -80,33 +88,34 @@ namespace PokerBot2.GameSpace
         // Backtrack through all possible boards and fill the dicitonary at the leaves.
         // boardKeyMask is the key used to retrieve the ranks.
         internal static void BuildWinLoseRateByBoardByHand(int numCard, int lastCard,
-            int boardSuitMask,
+            ulong boardSuitMask,
             ulong boardIndexMask, 
             Vector128<ulong> boardKeyMask,
-            Dictionary<int, (double, double)[]> winLoseRateByBoardByHand,
+            Dictionary<ulong, (ushort, ushort)> winLoseRateByBoardByHand,
             int[] allHandValues,
             (int, int)[] handValueToIndex)
         {
-            if (numCard == 5)
+            if (numCard == 5 && boardSuitMask == SuitMaskToUnsuitMask(boardSuitMask))
             {
-                BuildWinLoseRateHeadupPerBoard(boardIndexMask, boardKeyMask, 
-                    allHandValues, handValueToIndex);
+                BuildWinLoseRateHeadupPerBoard(boardSuitMask, boardIndexMask, boardKeyMask, 
+                    allHandValues, handValueToIndex, winLoseRateByBoardByHand);
                 return;
             }
 
             for (int nextCard=lastCard+1; nextCard < 52; nextCard++)
             {
                 var nextCardKey = Game.HandKeyMask(nextCard);
+                var nextCardMask = Game.ToCardMask(nextCard);
 
                 // Move down
-                boardMask |= (nextCard << (6 * numCard));
+                boardSuitMask |= nextCardMask;
                 boardIndexMask |= 1UL << nextCard;
                 boardKeyMask += nextCardKey;
-                BuildWinLoseRateByBoardByHand(numCard + 1, nextCard, boardMask, boardIndexMask, boardKeyMask, 
+                BuildWinLoseRateByBoardByHand(numCard + 1, nextCard, boardSuitMask, boardIndexMask, boardKeyMask, 
                     winLoseRateByBoardByHand, allHandValues, handValueToIndex);
 
                 // Backtrack
-                boardMask &= ~(nextCard << (6 * numCard));
+                boardSuitMask &= ~nextCardMask;
                 boardIndexMask &= ~(1UL << nextCard);
                 boardKeyMask -= nextCardKey;
             }
@@ -127,8 +136,8 @@ namespace PokerBot2.GameSpace
             }
             return result;
         }
-        internal static void BuildWinLoseRateHeadupPerBoard(ulong boardIndexMask, Vector128<ulong> boardKeyMask, 
-            int[] allHandValues, (int, int)[] handValueToIndex)
+        internal static void BuildWinLoseRateHeadupPerBoard(ulong boardUnsuitMask, ulong boardIndexMask, Vector128<ulong> boardKeyMask, 
+            int[] allHandValues, (int, int)[] handValueToIndex, Dictionary<ulong, (ushort, ushort)> winLoseRateByBoardByHand)
         {
             Debug.Assert(BitOperations.PopCount(boardIndexMask) == 5, "Board needs to have exact 5 card");
             Vector128<ulong> handKeyMask;
@@ -168,7 +177,7 @@ namespace PokerBot2.GameSpace
                 handValueToIndex[HandRankToHandValueToIndexArrIndex(allHandValues[start])] = (start, index);
             }
 
-            (double, double)[] winLoseRatePerHand = new (double, double)[2602]; // 51 * 51 + 1 = 2602, due to ordered card
+            ulong dictKey;
             for (int lowCard = 0; lowCard < 51; lowCard++)
             {
                 if ((boardIndexMask & (1UL << lowCard)) != 0)
@@ -177,7 +186,7 @@ namespace PokerBot2.GameSpace
                 }
 
                 handKeyMask = boardKeyMask + Game.HandKeyMask(lowCard);
-
+                dictKey = boardUnsuitMask | Game.ToCardMask(lowCard);
                 for (int highCard = lowCard + 1; highCard < 52; highCard++)
                 {
                     if ((boardIndexMask & (1UL << highCard)) != 0)
@@ -187,12 +196,10 @@ namespace PokerBot2.GameSpace
 
                     var handRank = Game.EvalHandRank(handKeyMask + Game.HandKeyMask(highCard));
                     var (startCount, endCount) = handValueToIndex[HandRankToHandValueToIndexArrIndex(handRank)];
-                    Logger.DebugOnlyConsoleLog($"Board: {BoardIndexMaskToString(boardIndexMask)} Hand: {Game.CardToString(lowCard)}, {Game.CardToString(highCard)}, WinRate: {startCount * 1.0 / NUM_HANDS_PER_BOARD}, LoseRate: {(NUM_HANDS_PER_BOARD - endCount) * 1.0 / NUM_HANDS_PER_BOARD}");
-                    winLoseRatePerHand[PerBoardHandKey(lowCard, highCard)] = (startCount * 1.0/ NUM_HANDS_PER_RIVER, (NUM_HANDS_PER_RIVER - endCount) * 1.0/ NUM_HANDS_PER_RIVER);
+                    Logger.DebugOnlyConsoleLog($"Board: {BoardIndexMaskToString(boardIndexMask)} Hand: {Game.CardToString(lowCard)}, {Game.CardToString(highCard)}, WinRate: {startCount * 1.0 / NUM_HANDS_PER_RIVER}, LoseRate: {(NUM_HANDS_PER_RIVER - endCount) * 1.0 / NUM_HANDS_PER_BOARD}");
+                    winLoseRateByBoardByHand[dictKey | Game.ToCardMask(highCard)] = ((ushort) startCount, (ushort) endCount);
                 }
             }
-
-            return winLoseRatePerHand;
         }
     }
 }
