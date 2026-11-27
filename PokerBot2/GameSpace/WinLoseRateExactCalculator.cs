@@ -1,6 +1,7 @@
 ﻿using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 
 
@@ -17,13 +18,48 @@ namespace PokerBot2.GameSpace
         // Convert the handRank to the TypeStart + the position for each type, to shrink down the size of the arr
         private static int HandRankToHandValueToIndexArrIndex(int handRank) => TYPE_START[(handRank >> 12)] + (handRank & 0xFFF);
 
+        private static void SaveWinLoseRateByBoardByHand(string path)
+        {
+            using var file = File.Create(path);
+            using var binaryWriter = new BinaryWriter(file);
+
+            foreach (var entry in winLoseRateByBoardByHand)
+            {
+                binaryWriter.Write(entry.Key);
+                binaryWriter.Write(entry.Value.Item1);
+                binaryWriter.Write(entry.Value.Item2);
+            }
+        }
+
+        private static void LoadWinLoseRateByBoardByHand(string path)
+        {
+            using var file = File.OpenRead(path);
+            using var binaryReader = new BinaryReader(file);
+            ulong key;
+
+            while (file.Position < file.Length)
+            {
+                key = binaryReader.ReadUInt64();
+                winLoseRateByBoardByHand[key] = (binaryReader.ReadUInt16(), binaryReader.ReadUInt16());
+            }
+        }
+
+        public const string WINLOSERATE_FILE = "WinLoseRate.bin";
         static WinLoseRateExactCalculator()
         {
+            string path = Path.Combine(AppContext.BaseDirectory, WINLOSERATE_FILE);
             winLoseRateByBoardByHand = new(6_009_159); // 52C7 = 133_784_560, but if the specific suit is ignored, then only 6_009_159 slots needed
-            // Malloc all the temp big arrays and reuse
-            int[] allHandValues = new int[NUM_HANDS_PER_RIVER];
-            (int, int)[] handValueToIndex = new (int, int)[4825]; // 4824 unique card rank values
-            BuildWinLoseRateByBoardByHand(0, -1, 0, 0, Game.EmptyHandKeyMask(), winLoseRateByBoardByHand, allHandValues, handValueToIndex);
+            if (File.Exists(path)) {
+                LoadWinLoseRateByBoardByHand(path);
+            } else
+            {
+                // Malloc all the temp big arrays and reuse
+                int[] allHandValues = new int[NUM_HANDS_PER_RIVER];
+                (int, int)[] handValueToIndex = new (int, int)[4825]; // 4824 unique card rank values
+                BuildWinLoseRateByBoardByHand(0, -1, 0, 0, Game.EmptyHandKeyMask(), winLoseRateByBoardByHand, allHandValues, handValueToIndex);
+                SaveWinLoseRateByBoardByHand(path);
+            }
+            
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -197,7 +233,7 @@ namespace PokerBot2.GameSpace
                     var handRank = Game.EvalHandRank(handKeyMask + Game.HandKeyMask(highCard));
                     var (startCount, endCount) = handValueToIndex[HandRankToHandValueToIndexArrIndex(handRank)];
                     Logger.DebugOnlyConsoleLog($"Board: {BoardIndexMaskToString(boardIndexMask)} Hand: {Game.CardToString(lowCard)}, {Game.CardToString(highCard)}, WinRate: {startCount * 1.0 / NUM_HANDS_PER_RIVER}, LoseRate: {(NUM_HANDS_PER_RIVER - endCount) * 1.0 / NUM_HANDS_PER_BOARD}");
-                    winLoseRateByBoardByHand[dictKey | Game.ToCardMask(highCard)] = ((ushort) startCount, (ushort) endCount);
+                    winLoseRateByBoardByHand[SuitMaskToUnsuitMask(dictKey | Game.ToCardMask(highCard))] = ((ushort) startCount, (ushort) endCount);
                 }
             }
         }
