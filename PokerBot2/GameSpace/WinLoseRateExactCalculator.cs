@@ -10,13 +10,8 @@ namespace PokerBot2.GameSpace
     internal static class WinLoseRateExactCalculator
     {
         public const ushort NUM_HANDS_PER_RIVER = 1081; // = 47C2
+        public const ushort NUM_OPP_HANDS_PER_RIVER = NUM_HANDS_PER_RIVER - (2 * 45 + 1); // Ignore all combo of opp. hand containing our own hole card
         internal static Dictionary<(ulong, ulong), (ushort, ushort)> winLoseRateByBoardByHand;
-
-        // Game.EvalHandRank returns the value in the format: (type << 12) + (the position of the hand in that type),
-        // we can make the handValueToIndex denser by allocating each start position for each hand type
-        static readonly int[] TYPE_START = [-1, 0, 407, 1877, 2640, 3215, 3225, 4502, 4658, 4814];
-        // Convert the handRank to the TypeStart + the position for each type, to shrink down the size of the arr
-        private static int HandRankToHandValueToIndexArrIndex(int handRank) => TYPE_START[(handRank >> 12)] + (handRank & 0xFFF);
 
         private static void SaveWinLoseRateByBoardByHand(string path)
         {
@@ -25,7 +20,8 @@ namespace PokerBot2.GameSpace
 
             foreach (var entry in winLoseRateByBoardByHand)
             {
-                binaryWriter.Write(entry.Key);
+                binaryWriter.Write(entry.Key.Item1);
+                binaryWriter.Write(entry.Key.Item2);
                 binaryWriter.Write(entry.Value.Item1);
                 binaryWriter.Write(entry.Value.Item2);
             }
@@ -35,11 +31,11 @@ namespace PokerBot2.GameSpace
         {
             using var file = File.OpenRead(path);
             using var binaryReader = new BinaryReader(file);
-            ulong key;
+            (ulong, ulong) key;
 
             while (file.Position < file.Length)
             {
-                key = binaryReader.ReadUInt64();
+                key = (binaryReader.ReadUInt64(), binaryReader.ReadUInt64());
                 winLoseRateByBoardByHand[key] = (binaryReader.ReadUInt16(), binaryReader.ReadUInt16());
             }
         }
@@ -54,9 +50,8 @@ namespace PokerBot2.GameSpace
             } else
             {
                 // Malloc all the temp big arrays and reuse
-                int[] allHandValues = new int[NUM_HANDS_PER_RIVER];
-                (int, int)[] handValueToIndex = new (int, int)[4825]; // 4824 unique card rank values
-                BuildWinLoseRateByBoardByHand(0, -1, 0, 0, Game.EmptyHandKeyMask(), winLoseRateByBoardByHand, allHandValues, handValueToIndex);
+                (int, int, int)[] allHandValues = new (int, int, int)[NUM_HANDS_PER_RIVER];
+                BuildWinLoseRateByBoardByHand(0, -1, 0, 0, Game.EmptyHandKeyMask(), winLoseRateByBoardByHand, allHandValues);
                 SaveWinLoseRateByBoardByHand(path);
             }
             
@@ -136,15 +131,14 @@ namespace PokerBot2.GameSpace
             ulong boardIndexMask, 
             Vector128<ulong> boardKeyMask,
             Dictionary<(ulong, ulong), (ushort, ushort)> winLoseRateByBoardByHand,
-            int[] allHandValues,
-            (int, int)[] handValueToIndex)
+            (int, int, int)[] allHandValues)
         {
             if (numCard == 5)
             {
                 if (boardSuitMask == SuitMaskToUnsuitMask(boardSuitMask))
                 {
                     BuildWinLoseRateHeadupPerBoard(boardSuitMask, boardIndexMask, boardKeyMask,
-                        allHandValues, handValueToIndex, winLoseRateByBoardByHand);
+                        allHandValues, winLoseRateByBoardByHand);
                 }
                 return;
             }
@@ -159,7 +153,7 @@ namespace PokerBot2.GameSpace
                 boardIndexMask |= 1UL << nextCard;
                 boardKeyMask += nextCardKey;
                 BuildWinLoseRateByBoardByHand(numCard + 1, nextCard, boardSuitMask, boardIndexMask, boardKeyMask, 
-                    winLoseRateByBoardByHand, allHandValues, handValueToIndex);
+                    winLoseRateByBoardByHand, allHandValues);
 
                 // Backtrack
                 boardSuitMask &= ~nextCardMask;
@@ -171,25 +165,14 @@ namespace PokerBot2.GameSpace
         // Create a board index 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static int PerBoardHandKey(int lowCard, int highCard) => 51 * lowCard + highCard;
-        private static string BoardIndexMaskToString(ulong boardIndexMask)
-        {
-            string result = "";
-            for (int i = 0; i < 52; i++)
-            {
-                if ((boardIndexMask & (1UL << i)) != 0)
-                {
-                    result += $"{Game.CardToString(i)}, ";
-                }
-            }
-            return result;
-        }
         internal static void BuildWinLoseRateHeadupPerBoard(ulong boardUnsuitMask, ulong boardIndexMask, Vector128<ulong> boardKeyMask, 
-            int[] allHandValues, (int, int)[] handValueToIndex, Dictionary<(ulong, ulong), (ushort, ushort)> winLoseRateByBoardByHand)
+            (int, int, int)[] allHandValues, Dictionary<(ulong, ulong), (ushort, ushort)> winLoseRateByBoardByHand)
         {
             Debug.Assert(BitOperations.PopCount(boardIndexMask) == 5, "Board needs to have exact 5 card");
             Vector128<ulong> handKeyMask;
 
             int indexAllhand = 0;
+            int curHandRank = 0; 
             for (int lowCard=0; lowCard < 51; lowCard++)
             {
                 if ((boardIndexMask & (1UL << lowCard)) != 0)
@@ -205,45 +188,57 @@ namespace PokerBot2.GameSpace
                     {
                         continue;
                     }
-                    allHandValues[indexAllhand] = (Game.EvalHandRank(handKeyMask + Game.HandKeyMask(highCard)));
+                    curHandRank = (Game.EvalHandRank(handKeyMask + Game.HandKeyMask(highCard)));
+                    allHandValues[indexAllhand] = (curHandRank, lowCard, highCard);
                     indexAllhand++;
                 }
             }
 
             allHandValues.Sort();
-            int start, index;
+            // Store the count of hand seen per card to avoid 
+            // counting opponent hands containing one of our hole card
+            int[] handSeenPerCard = new int[52];
+
+            // Loop forward to find the win rate
+            int start, index, curLowCard, curHighCard;
             index = 0;
             while (index < NUM_HANDS_PER_RIVER)
             {
+                // Group hands with equal values
                 start = index;
                 do
                 {
+                    handSeenPerCard[allHandValues[index].Item2]++;
+                    handSeenPerCard[allHandValues[index].Item3]++;
                     index++;
                 } while (index < NUM_HANDS_PER_RIVER && allHandValues[index] == allHandValues[index - 1]);
 
-                handValueToIndex[HandRankToHandValueToIndexArrIndex(allHandValues[start])] = (start, index);
+                curLowCard = allHandValues[start].Item2;
+                curHighCard = allHandValues[start].Item3;
+                winLoseRateByBoardByHand[(boardUnsuitMask, 
+                    Game.ToCardMask(curLowCard) | Game.ToCardMask(curHighCard))] 
+                    = ((ushort) (start - handSeenPerCard[curLowCard] - handSeenPerCard[curHighCard]), 0);
             }
 
-            for (int lowCard = 0; lowCard < 51; lowCard++)
+            // Do the same loop backward to find the lose rate
+            Array.Clear(handSeenPerCard);
+            index = NUM_HANDS_PER_RIVER - 1;
+            while (index >= 0)
             {
-                if ((boardIndexMask & (1UL << lowCard)) != 0)
+                // Group hands with equal values
+                start = index;
+                do
                 {
-                    continue;
-                }
+                    handSeenPerCard[allHandValues[index].Item2]++;
+                    handSeenPerCard[allHandValues[index].Item3]++;
+                    index--;
+                } while (index >= 0 && allHandValues[index] == allHandValues[index + 1]);
 
-                handKeyMask = boardKeyMask + Game.HandKeyMask(lowCard);
-                for (int highCard = lowCard + 1; highCard < 52; highCard++)
-                {
-                    if ((boardIndexMask & (1UL << highCard)) != 0)
-                    {
-                        continue;
-                    }
-
-                    var handRank = Game.EvalHandRank(handKeyMask + Game.HandKeyMask(highCard));
-                    var (startCount, endCount) = handValueToIndex[HandRankToHandValueToIndexArrIndex(handRank)];
-                    Logger.DebugOnlyConsoleLog($"Board: {BoardIndexMaskToString(boardIndexMask)} Hand: {Game.CardToString(lowCard)}, {Game.CardToString(highCard)}, WinRate: {startCount * 1.0 / NUM_HANDS_PER_RIVER}, LoseRate: {(NUM_HANDS_PER_RIVER - endCount) * 1.0 / NUM_HANDS_PER_RIVER}");
-                    winLoseRateByBoardByHand[(boardUnsuitMask, Game.ToCardMask(highCard) | Game.ToCardMask(lowCard))] = ((ushort) startCount, (ushort) endCount);
-                }
+                curLowCard = allHandValues[start].Item2;
+                curHighCard = allHandValues[start].Item3;
+                var holeCardKey = Game.ToCardMask(curLowCard) | Game.ToCardMask(curHighCard);
+                var (winRate, _) = winLoseRateByBoardByHand[(boardUnsuitMask, holeCardKey)];
+                winLoseRateByBoardByHand[(boardUnsuitMask, holeCardKey)] = (winRate, (ushort) (NUM_HANDS_PER_RIVER - 1 - start - handSeenPerCard[curLowCard] - handSeenPerCard[curHighCard]));
             }
         }
     }

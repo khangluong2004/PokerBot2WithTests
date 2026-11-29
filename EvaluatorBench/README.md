@@ -35,6 +35,7 @@ dotnet run -c Release --project DotnetBench -- bench      # .NET evaluators
 dotnet run -c Release --project DotnetBench -- showdown   # PokerBot2 at a 2 / 6 / 9-player showdown, old vs new
 dotnet run -c Release --project DotnetBench -- cold       # one showdown at a time, after evicting the caches
 dotnet run -c Release --project DotnetBench -- seq        # hands in sequential order (also writes data/boards5.bin)
+dotnet run -c Release --project DotnetBench -- jitgap     # EvalHandRank's loop, without what GCC's code for OMPEval doesn't do
 ```
 
 `cold` times single showdowns after evicting the caches: hot, after reading 4 MB (out of L2), after reading 64 MB (out of L3), or out of L3 and then the code warmed again. It takes about 40 s; see `DotnetBench/ColdBench.cs`.

@@ -512,9 +512,7 @@ PokerBot2's evaluators against 5 published ones on the same 2,000,000 random 7-c
 M hands/s is for the fastest build.
 
 What the numbers say:
-- **The two small-table evaluators win by a wide margin.** OMPEval and `EvalHandRank` use the same technique (see [Credits](#table-based-evaluator-evalhandrank)). OMPEval built with GCC takes 30% less time than `EvalHandRank` under the .NET JIT (1.60 vs 2.28 ns); built with MSVC, the two are even (2.33 ns). The JIT's loop does two things the C++ one doesn't:
-  - it reloads each table's address from its static field, since an array on the GC heap can move;
-  - it bounds-checks the card table. Removing that check alone gained about 5%.
+- **The two small-table evaluators win by a wide margin.** OMPEval and `EvalHandRank` use the same technique (see [Credits](#table-based-evaluator-evalhandrank)). OMPEval built with GCC takes 30% less time than `EvalHandRank` under the .NET JIT (1.60 vs 2.28 ns); built with MSVC, the two are even (2.33 ns). The gap comes from the code the compilers generate, not from the method or from C# itself: see [`EvalHandRank` against OMPEval](#evalhandrank-against-ompeval).
 
   With the hand's vector already built, `EvalHandRank`'s lookup alone is 1.2 ns.
 - **The big tables lose on random hands.** Two Plus Two and Senzee read 130–267 MB tables, so a random hand is a cache miss, or several for Two Plus Two's 7 dependent steps. Two Plus Two is famous for enumerating all hands in order, where consecutive hands share their first 6 lookups and the table stays in cache. That's not how hands come at a showdown, but it is how an equity calculation can walk them (see [Hands in sequential order](#hands-in-sequential-order)).
@@ -540,6 +538,94 @@ The evaluators:
 - **poker.net**: John Belthoff, C# (.NET 10), MIT, commit `c00f7f4` (2025).
   - It's a port of Cactus Kev's 5-card evaluator. Each card carries a prime per rank, and a non-flush 5-card hand is identified by the product of its primes, through Senzee's perfect hash. Flushes and straights are table lookups.
   - A 7-card hand takes the best of its 21 five-card subsets, as in its `EvalEngine`.
+
+### `EvalHandRank` against OMPEval
+
+The two use the same method and the same kind of tables (`EvalHandRank`'s are even smaller: 180 KB against 220 KB), yet OMPEval built with GCC is 30% faster. `DotnetBench jitgap` finds where the time goes. It runs the timed loop of the table above, then the same loop with one more thing removed each time that GCC's code for OMPEval doesn't do. Every variant gives the same ranks. Best of 3 processes:
+
+| | ns per hand | Comes from |
+|---|---|---|
+| `EvalHandRank` from 7 cards, as in the table above | 2.28 | |
+| without the bounds checks on the table reads | 2.16 | C#: every array index is checked |
+| without reloading the table addresses for every hand | 1.87 | the JIT: it doesn't move these reads out of the loop |
+| without the bounds check on each hand's 7 cards | **1.64** | C#, in the benchmark's loop, not in `EvalHandRank` |
+| OMPEval, GCC | **1.60** | |
+| OMPEval, MSVC | 2.33 | |
+
+So the gap isn't the method, and it isn't C# itself:
+- Written the way GCC compiles OMPEval, the C# loop is within 3% of it (1.64 against 1.60 ns).
+- MSVC's code for OMPEval is as slow as the JIT's code for `EvalHandRank`.
+- One difference remains in the code: the JIT rebuilds the flush-check constant for every hand (`mov rbx, 0x888800000000`), where GCC keeps it in a register.
+
+The listings below are from `DOTNET_JitDisasm` (.NET 10) and `g++ -O3 -march=native -S` (GCC 14.2).
+
+**1. Bounds checks on the table reads** (5%). C# checks every array index against the array's length. In `EvalHandRank` that's the 7 cards and the `RowOffsets` and `Ranks` reads (on a flush, the `Flush` read, plus an overflow check of its `ulong` index):
+
+```
+movzx    rbx, byte ptr [r11+0x01]      ; card x[1]
+cmp      ebx, 52                       ; < CardKeyMasks.Length?
+jae      CORINFO_HELP_RNGCHKFAIL
+shl      rbx, 4
+vpaddq   xmm1, xmm1, xmmword ptr [rsi+rbx+0x10]
+...                                    ; the same for the other 6 cards
+cmp      ebx, 0x193B                   ; < RowOffsets.Length?
+jae      CORINFO_HELP_RNGCHKFAIL
+...
+cmp      r11d, 0x114B2                 ; < Ranks.Length?
+jae      CORINFO_HELP_RNGCHKFAIL
+```
+
+`Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(table), index)` reads without the check. `EvalHandRank` keeps the checks on purpose: a bad card throws instead of reading memory past the table (see Limits above).
+
+**2. The table addresses, reloaded for every hand** (13%, the largest part). The tables are `static readonly` arrays, so their addresses can't change during the loop. Still, the JIT reads each one from its static field for every hand, at 2 instructions each:
+
+```
+mov      rbx, 0x162DB000D00            ; where the static field CardKeyMasks is
+mov      rbx, gword ptr [rbx]          ; the array
+...
+mov      rbx, 0x162DB000D18            ; Ranks
+mov      rbx, gword ptr [rbx]
+mov      rsi, 0x162DB000D10            ; RowOffsets
+mov      rsi, gword ptr [rsi]
+```
+
+GCC reads OMPEval's table addresses once, before the loop:
+
+```
+mov      rsi, QWORD PTR .refptr._ZN3omp13HandEvaluator6LOOKUPE[rip]
+mov      rbx, QWORD PTR .refptr._ZN3omp13HandEvaluator21PERF_HASH_ROW_OFFSETSE[rip]
+```
+
+Reading them into locals before the loop does the same in C#:
+
+```csharp
+ref Vector128<ulong> cards = ref MemoryMarshal.GetArrayDataReference(RankTables.CardKeyMasks);
+ref int rowOffsets = ref MemoryMarshal.GetArrayDataReference(RankTables.RowOffsets);
+ref ushort ranks = ref MemoryMarshal.GetArrayDataReference(RankTables.Ranks);
+```
+
+The JIT then keeps all 4 addresses in registers for the whole loop. So the reloads are not needed because an array on the GC heap can move, as this README said before: the GC updates registers that hold references. The JIT just doesn't move these reads out of the loop.
+
+**3. The bounds check on each hand's 7 cards** (10%). `hands.AsSpan(i, 7)` checks, for every hand, that the 7 cards are inside the array:
+
+```
+test     rcx, rcx                      ; hands != null?
+je       ThrowArgumentOutOfRangeException
+mov      r11d, dword ptr [rcx+0x08]    ; hands.Length
+mov      ebx, r8d
+lea      rsi, [rbx+0x07]
+cmp      r11, rsi                      ; i + 7 <= hands.Length?
+jb       ThrowArgumentOutOfRangeException
+lea      r11, bword ptr [rcx+rbx+0x10]
+```
+
+GCC's loop reads the cards at a pointer that moves by 7 (`add r8, 7`), unchecked. With `fixed` pointers and `x += 7`, the JIT's loop becomes the same. This part is the benchmark's loop, not `EvalHandRank`: at a showdown, the hands are built from the board's vector and 2 hole cards.
+
+**In PokerBot2.** A showdown evaluates 2 to 9 hands, not 2M in a row, so only what happens inside `EvalHandRank` counts there: its bounds checks and its 3 table-address reads.
+- **An option, not adopted.** `EvalHandRank` can avoid both without any change for callers. It would keep copies of the tables in pinned arrays and read them through `static readonly` pointers. Once the class is initialized, the JIT compiles those pointers as constants (`mov rsi, 0x1B6B582F228`, nothing read), and a pointer has no bounds check.
+- **What the option gives.** The last row of `jitgap` measures it, with the loop above left as it is: 1.97–2.15 ns depending on the run, 9–13% less.
+- **What it costs.** A bad card would read outside the table instead of throwing.
+- **Native AOT** is slower on this loop: 3.1 ns as written, and 1.75 ns written like GCC's. This was measured in a separate harness, not in `jitgap`.
 
 ### Hands in sequential order
 
@@ -723,6 +809,14 @@ What the measurements say:
 - `IAgent.Reset(playerId, position)` is never called by the arena.
 
 ## Changelog
+
+### 2026-11-29
+
+Docs:
+- **[`EvalHandRank` against OMPEval](#evalhandrank-against-ompeval)**: why OMPEval built with GCC is 30% faster, measured step by step with the code each step removes. The checks C# makes (on the table reads and on each hand's 7 cards) and the JIT reloading the table addresses for every hand make up all but 0.04 ns of the gap. Written without them, the C# loop is within 3% of GCC's. This corrects the earlier explanation, which said the addresses are reloaded because arrays on the GC heap can move.
+
+EvaluatorBench:
+- `DotnetBench jitgap` runs those steps.
 
 ### 2026-11-15
 

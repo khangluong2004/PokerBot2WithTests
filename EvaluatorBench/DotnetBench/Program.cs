@@ -11,6 +11,8 @@ using poker.net.Services;
 //   cold         one showdown at a time, with the tables hot, evicted from L2, or evicted to DRAM (see ColdBench.cs)
 //   seq          hands in sequential order: all 7-card hands, and all hole-card pairs on fixed boards (see SeqBench.cs).
 //                Writes data\boards5.bin the first time, which the native seq mode reads
+//   jitgap       EvalHandRank's loop with, one after the other, what GCC's code for OMPEval doesn't do taken out
+//                (see JitGapBench.cs)
 string mode = args.Length > 0 ? args[0] : "bench";
 string dataDir = Path.Combine(FindBenchDir(), "data");
 Directory.CreateDirectory(dataDir);
@@ -31,6 +33,9 @@ switch (mode)
         break;
     case "seq":
         SeqBench.Run(Path.Combine(dataDir, "boards5.bin"));
+        break;
+    case "jitgap":
+        JitGapBench.Run(handsPath);
         break;
     case "showdown":
         foreach (int numPlayer in new[] { 2, 6, 9 })
