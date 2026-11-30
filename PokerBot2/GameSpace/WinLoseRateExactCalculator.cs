@@ -201,6 +201,7 @@ namespace PokerBot2.GameSpace
 
             // Loop forward to find the win rate
             int start, index, curLowCard, curHighCard;
+            (ulong, ulong) curWinLoseRateDictKey;
             index = 0;
             while (index < NUM_HANDS_PER_RIVER)
             {
@@ -208,16 +209,21 @@ namespace PokerBot2.GameSpace
                 start = index;
                 do
                 {
-                    handSeenPerCard[allHandValues[index].Item2]++;
-                    handSeenPerCard[allHandValues[index].Item3]++;
+                    curLowCard = allHandValues[index].Item2;
+                    curHighCard = allHandValues[index].Item3;
+                    curWinLoseRateDictKey = (boardUnsuitMask, Game.ToCardMask(curLowCard) | Game.ToCardMask(curHighCard));
+                    if (!winLoseRateByBoardByHand.ContainsKey(curWinLoseRateDictKey))
+                    {
+                        winLoseRateByBoardByHand[curWinLoseRateDictKey]
+                            = ((ushort)(start - handSeenPerCard[curLowCard] - handSeenPerCard[curHighCard]), 0);
+                    }
+                    
+                    handSeenPerCard[curLowCard]++;
+                    handSeenPerCard[curHighCard]++;
                     index++;
                 } while (index < NUM_HANDS_PER_RIVER && allHandValues[index] == allHandValues[index - 1]);
 
-                curLowCard = allHandValues[start].Item2;
-                curHighCard = allHandValues[start].Item3;
-                winLoseRateByBoardByHand[(boardUnsuitMask, 
-                    Game.ToCardMask(curLowCard) | Game.ToCardMask(curHighCard))] 
-                    = ((ushort) (start - handSeenPerCard[curLowCard] - handSeenPerCard[curHighCard]), 0);
+                
             }
 
             // Do the same loop backward to find the lose rate
@@ -229,16 +235,20 @@ namespace PokerBot2.GameSpace
                 start = index;
                 do
                 {
-                    handSeenPerCard[allHandValues[index].Item2]++;
-                    handSeenPerCard[allHandValues[index].Item3]++;
+                    curLowCard = allHandValues[index].Item2;
+                    curHighCard = allHandValues[index].Item3;
+                    curWinLoseRateDictKey = (boardUnsuitMask, Game.ToCardMask(curLowCard) | Game.ToCardMask(curHighCard));
+                    if (!winLoseRateByBoardByHand.ContainsKey(curWinLoseRateDictKey))
+                    {
+                        var (winRate, _) = winLoseRateByBoardByHand[curWinLoseRateDictKey];
+                        winLoseRateByBoardByHand[curWinLoseRateDictKey]
+                            = (winRate, (ushort)(NUM_HANDS_PER_RIVER - 1 - start - handSeenPerCard[curLowCard] - handSeenPerCard[curHighCard]));
+                    }
+
+                    handSeenPerCard[curLowCard]++;
+                    handSeenPerCard[curHighCard]++;
                     index--;
                 } while (index >= 0 && allHandValues[index] == allHandValues[index + 1]);
-
-                curLowCard = allHandValues[start].Item2;
-                curHighCard = allHandValues[start].Item3;
-                var holeCardKey = Game.ToCardMask(curLowCard) | Game.ToCardMask(curHighCard);
-                var (winRate, _) = winLoseRateByBoardByHand[(boardUnsuitMask, holeCardKey)];
-                winLoseRateByBoardByHand[(boardUnsuitMask, holeCardKey)] = (winRate, (ushort) (NUM_HANDS_PER_RIVER - 1 - start - handSeenPerCard[curLowCard] - handSeenPerCard[curHighCard]));
             }
         }
     }
