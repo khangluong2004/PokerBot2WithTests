@@ -121,7 +121,7 @@ namespace PokerBot2.GameSpace
         {
             Debug.Assert(board.Length == 5, "Board must have exactly 5 cards");
             var (numLower, numHigher) = winLoseRateByBoardByHand[ToKeyMask(board, lowCard, highCard)];
-            return (1.0 * numLower/ NUM_HANDS_PER_RIVER, 1.0 * (NUM_HANDS_PER_RIVER - numHigher) / NUM_HANDS_PER_RIVER);
+            return (1.0 * numLower/ NUM_OPP_HANDS_PER_RIVER, 1.0 * numHigher / NUM_OPP_HANDS_PER_RIVER);
         }
 
         // Backtrack through all possible boards and fill the dicitonary at the leaves.
@@ -199,6 +199,7 @@ namespace PokerBot2.GameSpace
             // counting opponent hands containing one of our hole card
             int[] handSeenPerCard = new int[52];
 
+
             // Loop forward to find the win rate
             int start, index, curLowCard, curHighCard;
             (ulong, ulong) curWinLoseRateDictKey;
@@ -212,18 +213,17 @@ namespace PokerBot2.GameSpace
                     curLowCard = allHandValues[index].Item2;
                     curHighCard = allHandValues[index].Item3;
                     curWinLoseRateDictKey = (boardUnsuitMask, Game.ToCardMask(curLowCard) | Game.ToCardMask(curHighCard));
-                    if (!winLoseRateByBoardByHand.ContainsKey(curWinLoseRateDictKey))
-                    {
-                        winLoseRateByBoardByHand[curWinLoseRateDictKey]
-                            = ((ushort)(start - handSeenPerCard[curLowCard] - handSeenPerCard[curHighCard]), 0);
-                    }
-                    
-                    handSeenPerCard[curLowCard]++;
-                    handSeenPerCard[curHighCard]++;
+                    winLoseRateByBoardByHand[curWinLoseRateDictKey]
+                        = ((ushort)(start - handSeenPerCard[curLowCard] - handSeenPerCard[curHighCard]), 0);
                     index++;
-                } while (index < NUM_HANDS_PER_RIVER && allHandValues[index] == allHandValues[index - 1]);
+                } while (index < NUM_HANDS_PER_RIVER && allHandValues[index].Item1 == allHandValues[index - 1].Item1);
 
-                
+                // update the handseen for the tied group
+                for (int i=start; i < index; i++)
+                {
+                    handSeenPerCard[allHandValues[i].Item2]++;
+                    handSeenPerCard[allHandValues[i].Item3]++;
+                }
             }
 
             // Do the same loop backward to find the lose rate
@@ -238,17 +238,18 @@ namespace PokerBot2.GameSpace
                     curLowCard = allHandValues[index].Item2;
                     curHighCard = allHandValues[index].Item3;
                     curWinLoseRateDictKey = (boardUnsuitMask, Game.ToCardMask(curLowCard) | Game.ToCardMask(curHighCard));
-                    if (!winLoseRateByBoardByHand.ContainsKey(curWinLoseRateDictKey))
-                    {
-                        var (winRate, _) = winLoseRateByBoardByHand[curWinLoseRateDictKey];
-                        winLoseRateByBoardByHand[curWinLoseRateDictKey]
-                            = (winRate, (ushort)(NUM_HANDS_PER_RIVER - 1 - start - handSeenPerCard[curLowCard] - handSeenPerCard[curHighCard]));
-                    }
-
-                    handSeenPerCard[curLowCard]++;
-                    handSeenPerCard[curHighCard]++;
+                    var (winRate, _) = winLoseRateByBoardByHand[curWinLoseRateDictKey];
+                    winLoseRateByBoardByHand[curWinLoseRateDictKey]
+                        = (winRate, (ushort)(NUM_HANDS_PER_RIVER - 1 - start - handSeenPerCard[curLowCard] - handSeenPerCard[curHighCard]));
                     index--;
-                } while (index >= 0 && allHandValues[index] == allHandValues[index + 1]);
+                } while (index >= 0 && allHandValues[index].Item1 == allHandValues[index + 1].Item1);
+
+                // update the handseen for the tied group
+                for (int i = start; i > index; i--)
+                {
+                    handSeenPerCard[allHandValues[i].Item2]++;
+                    handSeenPerCard[allHandValues[i].Item3]++;
+                }
             }
         }
     }
