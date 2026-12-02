@@ -6,6 +6,12 @@ using System.Text;
 // Need to set console to utf8 so it's able to print out the card
 Console.OutputEncoding = Encoding.UTF8;
 
+// Build the winrate table
+Console.WriteLine($"Warm-up to build/load the winLoseRateTable: {WinLoseRateExactCalculator.GetWinLoseRateHeadup(
+    [0, 1, 2, 5, 7],
+    9, 15
+    )}");
+
 // Call the eval hand once to build the table (if not built)
 Span<int> testHand = [1, 2, 3, 4, 5, 6, 7];
 Console.WriteLine($"Warm-up to build/load the rank tables: {Game.EvalHandRank(Game.HandKeyMask(testHand))}");
