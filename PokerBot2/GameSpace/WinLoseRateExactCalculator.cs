@@ -80,16 +80,16 @@ namespace PokerBot2.GameSpace
             }
 
             // Init the preflop dictionary
-            winLoseRatePreFlopTable = new (uint, uint)[51 * 51]; // Based on how the key is encoded
+            winLoseRatePreFlopTable = new (uint, uint)[51 * 51 + 1]; // Based on how the key is encoded
             var preflopPath = Path.Combine(AppContext.BaseDirectory, PREFLOP_WINLOSE_RATE_FILE);
             if (File.Exists(preflopPath))
             {
-                LoadWinLoseRatePreflop(path);
+                LoadWinLoseRatePreflop(preflopPath);
             }
             else
             {
                 BuildWinLoseRatePreflop(0, -1, 0, 0, winLoseRatePreFlopTable, winLoseRateByBoardByHand);
-                SaveWinLoseRatePreflop(path);
+                SaveWinLoseRatePreflop(preflopPath);
             }
         }
         
@@ -140,7 +140,12 @@ namespace PokerBot2.GameSpace
         // and the 2 hole cards), sorted to only care about the relevant suit
         internal static (ulong, ulong) ToKeyMask(Span<int> board, int lowCard, int highCard)
         {
-            var keyMask = SuitMaskBoard(board);
+            return ToKeyMask(SuitMaskBoard(board), lowCard, highCard);
+        }
+
+        internal static (ulong, ulong) ToKeyMask(ulong boardSuitMask, int lowCard, int highCard)
+        {
+            var keyMask = boardSuitMask;
             var holeMask = Game.ToCardMask(lowCard) | Game.ToCardMask(highCard);
             var k1 = (keyMask & 0xFFFF, holeMask & 0xFFFF);
             var k2 = ((keyMask >> 16) & 0xFFFF, (holeMask >> 16) & 0xFFFF);
@@ -166,6 +171,7 @@ namespace PokerBot2.GameSpace
         public const uint PREFLOP_RATE_DENOMINATOR = NUM_FIVE_CARD_BOARD_COMBO * NUM_OPP_HANDS_PER_RIVER;
         public static (double, double) GetWinLoseRatePreflop(int lowCard, int highCard)
         {
+            Debug.Assert(lowCard < highCard, $"Low card {lowCard} needs to be lower than {highCard}");
             var (winCount, loseCount) = winLoseRatePreFlopTable[ToPreFlopKey(lowCard, highCard)];
             return (1.0 * winCount / PREFLOP_RATE_DENOMINATOR, 1.0 * loseCount / PREFLOP_RATE_DENOMINATOR);
         }
@@ -194,9 +200,10 @@ namespace PokerBot2.GameSpace
                             continue;
                         }
 
-                        var (curWin, curLose) = winLoseRatePreFlopTable[ToPreFlopKey(lowCard, highCard)];
-                        var (addWin, addLose) = winLoseRateByBoardByHand[ToWinLoseRateByBoardByHandKey(boardSuitMask, lowCard, highCard)];
-                        winLoseRatePreFlopTable[ToPreFlopKey(lowCard, highCard)] = (curWin + addWin, curLose + addLose);
+                        var preflopKey = ToPreFlopKey(lowCard, highCard);
+                        var (curWin, curLose) = winLoseRatePreFlopTable[preflopKey];
+                        var (addWin, addLose) = winLoseRateByBoardByHand[ToKeyMask(boardSuitMask, lowCard, highCard)];
+                        winLoseRatePreFlopTable[preflopKey] = (curWin + addWin, curLose + addLose);
                     }
                 }
                 return;
@@ -217,11 +224,6 @@ namespace PokerBot2.GameSpace
                 boardSuitMask &= ~nextCardMask;
                 boardIndexMask &= ~(1UL << nextCard);
             }
-        }
-
-        public static (ulong, ulong) ToWinLoseRateByBoardByHandKey(ulong boardSuitMask, int lowCard, int highCard)
-        {
-            return (SuitMaskToUnsuitMask(boardSuitMask), Game.ToCardMask(lowCard) | Game.ToCardMask(highCard));
         }
 
         // Backtrack through all possible boards and fill the dicitonary at the leaves.
