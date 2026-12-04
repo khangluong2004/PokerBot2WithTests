@@ -13,50 +13,60 @@ namespace PokerBot2.GameSpace
         public const ushort NUM_OPP_HANDS_PER_RIVER = NUM_HANDS_PER_RIVER - (2 * 45 + 1); // Ignore all combo of opp. hand containing our own hole card
         internal static Dictionary<(ulong, ulong), (ushort, ushort)> winLoseRateByBoardByHand;
         internal static (uint, uint)[] winLoseRatePreFlopTable;
+        internal static Dictionary<(ulong, ulong), (ushort, ushort)> winLoseRateByFlopByHand;
 
-        private static void SaveWinLoseRateByBoardByHand(string path)
+        private static void SaveDictionary<TKey, TValue>(string path, Dictionary<TKey, TValue> dict)
+            where TKey: unmanaged
+            where TValue: unmanaged
         {
             using var file = File.Create(path);
-            using var binaryWriter = new BinaryWriter(file);
 
-            foreach (var entry in winLoseRateByBoardByHand)
+            foreach (var (key, val) in dict)
             {
-                binaryWriter.Write(entry.Key.Item1);
-                binaryWriter.Write(entry.Key.Item2);
-                binaryWriter.Write(entry.Value.Item1);
-                binaryWriter.Write(entry.Value.Item2);
+                file.Write(MemoryMarshal.AsBytes(new ReadOnlySpan<TKey>(in key)));
+                file.Write(MemoryMarshal.AsBytes(new ReadOnlySpan<TValue>(in val)));
             }
         }
 
-        private static void LoadWinLoseRateByBoardByHand(string path)
+        private static void LoadDictionary<TKey, TValue>(string path, Dictionary<TKey, TValue> dict)
+            where TKey: unmanaged
+            where TValue: unmanaged
         {
             using var file = File.OpenRead(path);
-            using var binaryReader = new BinaryReader(file);
-            (ulong, ulong) key;
+            TKey key = default;
+            TValue val = default;
 
             while (file.Position < file.Length)
             {
-                key = (binaryReader.ReadUInt64(), binaryReader.ReadUInt64());
-                winLoseRateByBoardByHand[key] = (binaryReader.ReadUInt16(), binaryReader.ReadUInt16());
+                file.ReadExactly(MemoryMarshal.AsBytes(new Span<TKey>(ref key)));
+                file.ReadExactly(MemoryMarshal.AsBytes(new Span<TValue>(ref val)));
+                dict[key] = val;
             }
         }
 
-        private static void SaveWinLoseRatePreflop(string path)
+        private static void SaveArray<T>(string path, T[] array)
+            where T: unmanaged
         {
             using var file = File.Create(path);
-            file.Write(MemoryMarshal.AsBytes(winLoseRatePreFlopTable.AsSpan()));
+            file.Write(MemoryMarshal.AsBytes(array.AsSpan()));
         }
 
-        private static void LoadWinLoseRatePreflop(string path)
+        private static void LoadArray<T>(string path, T[] array)
+            where T: unmanaged
         {
             using var file = File.OpenRead(path);
-            file.ReadExactly(MemoryMarshal.AsBytes(winLoseRatePreFlopTable.AsSpan()));
+            file.ReadExactly(MemoryMarshal.AsBytes(array.AsSpan()));
         }
 
-        // The boards left once suits are sorted (out of 52C5 = 2,598,960): the dictionary has one entry per hand on each
+        // The boards left once suits are sorted (out of 52C5 = 2,598,960)
         public const int NUM_CANONICAL_BOARDS = 134_459;
+        // The (board, hole cards) pairs left once suits are sorted, as ToKeyMask does (out of 52C5 * 47C2 =
+        // 2,809,475,760): the river dictionary has one entry per pair
+        public const int NUM_RIVER_KEYS = 123_156_254;
+        public const int NUM_FLOP_KEYS = 1_286_792;
         public const string WINLOSERATE_FILE = "WinLoseRate.bin";
         public const string PREFLOP_WINLOSE_RATE_FILE = "PreFlopWinLoseRate.bin";
+        public const string FLOP_WINLOSE_RATE_FILE = "FlopWinLoseRate.bin";
 
         private static int ToPreFlopKey(int lowCard, int highCard)
         {
@@ -66,17 +76,17 @@ namespace PokerBot2.GameSpace
         {
             string path = Path.Combine(AppContext.BaseDirectory, WINLOSERATE_FILE);
             // Sized for every entry up front, so it never grows (each growth allocates a bigger copy of the whole table)
-            winLoseRateByBoardByHand = new(NUM_CANONICAL_BOARDS * NUM_HANDS_PER_RIVER);
+            winLoseRateByBoardByHand = new(NUM_RIVER_KEYS);
 
             if (File.Exists(path)) {
-                LoadWinLoseRateByBoardByHand(path);
+                LoadDictionary(path, winLoseRateByBoardByHand);
             } else
             {
                 // Malloc all the temp big arrays and reuse
                 (int, int, int)[] allHandValues = new (int, int, int)[NUM_HANDS_PER_RIVER];
                 int[] handSeenPerCard = new int[52];
                 BuildWinLoseRateByBoardByHand(0, -1, 0, 0, Game.EmptyHandKeyMask(), winLoseRateByBoardByHand, allHandValues, handSeenPerCard);
-                SaveWinLoseRateByBoardByHand(path);
+                SaveDictionary(path, winLoseRateByBoardByHand);
             }
 
             // Init the preflop dictionary
@@ -84,19 +94,32 @@ namespace PokerBot2.GameSpace
             var preflopPath = Path.Combine(AppContext.BaseDirectory, PREFLOP_WINLOSE_RATE_FILE);
             if (File.Exists(preflopPath))
             {
-                LoadWinLoseRatePreflop(preflopPath);
+                LoadArray(preflopPath, winLoseRatePreFlopTable);
             }
             else
             {
                 BuildWinLoseRatePreflop(0, -1, 0, 0, winLoseRatePreFlopTable, winLoseRateByBoardByHand);
-                SaveWinLoseRatePreflop(preflopPath);
+                SaveArray(preflopPath, winLoseRatePreFlopTable);
+            }
+
+            // Flop dictionary
+            winLoseRateByFlopByHand = new(NUM_FLOP_KEYS);
+            var flopPath = Path.Combine(AppContext.BaseDirectory, FLOP_WINLOSE_RATE_FILE);
+            if (File.Exists(flopPath))
+            {
+                LoadDictionary(flopPath, winLoseRateByFlopByHand);
+            }
+            else
+            {
+                BuildWinLoseRateByFlopByHand(0, -1, 0, 0, 0, winLoseRateByFlopByHand, winLoseRateByBoardByHand);
+                SaveDictionary(flopPath, winLoseRateByFlopByHand);
             }
         }
         
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static ulong SuitMaskBoard(Span<int> board)
         {
-            Debug.Assert(board.Length == 5, "Board must have exactly 5 cards");
+            Debug.Assert(board.Length <= 5, "Board must have <= 5 cards");
             ulong suitMask = 0;
             foreach (var card in board) {
                 suitMask |= Game.ToCardMask(card);
@@ -143,6 +166,7 @@ namespace PokerBot2.GameSpace
             return ToKeyMask(SuitMaskBoard(board), lowCard, highCard);
         }
 
+        // Also works for boardSuitMask from the flop
         internal static (ulong, ulong) ToKeyMask(ulong boardSuitMask, int lowCard, int highCard)
         {
             var keyMask = boardSuitMask;
@@ -166,7 +190,7 @@ namespace PokerBot2.GameSpace
             return (1.0 * winCount / NUM_OPP_HANDS_PER_RIVER, 1.0 * loseCount / NUM_OPP_HANDS_PER_RIVER);
         }
 
-        // Find the (win-rate, lose-rate) of (lowCard, highCard) against 1 opponent, on a 5-card board
+        
         public const uint NUM_FIVE_CARD_BOARD_COMBO = 2_118_760; // 50C5, given a specific 2 hole cards
         public const uint PREFLOP_RATE_DENOMINATOR = NUM_FIVE_CARD_BOARD_COMBO * NUM_OPP_HANDS_PER_RIVER;
         public static (double, double) GetWinLoseRatePreflop(int lowCard, int highCard)
@@ -174,6 +198,84 @@ namespace PokerBot2.GameSpace
             Debug.Assert(lowCard < highCard, $"Low card {lowCard} needs to be lower than {highCard}");
             var (winCount, loseCount) = winLoseRatePreFlopTable[ToPreFlopKey(lowCard, highCard)];
             return (1.0 * winCount / PREFLOP_RATE_DENOMINATOR, 1.0 * loseCount / PREFLOP_RATE_DENOMINATOR);
+        }
+
+        public const uint NUM_POST_FLOP_COMBO = 16_215;//
+        public const uint FLOP_RATE_DENOMINATOR = NUM_POST_FLOP_COMBO * NUM_OPP_HANDS_PER_RIVER;
+        public static (double, double) GetWinLoseRateByFlopByHand(Span<int> board, int lowCard, int highCard)
+        {
+            Debug.Assert(lowCard < highCard, $"Low card {lowCard} needs to be lower than {highCard}");
+            var (winCount, loseCount) = winLoseRateByFlopByHand[ToKeyMask(SuitMaskBoard(board), lowCard, highCard)];
+            return (1.0 * winCount / PREFLOP_RATE_DENOMINATOR, 1.0 * loseCount / PREFLOP_RATE_DENOMINATOR);
+        }
+
+        // Backtrack through all possible boards and fill the dictionary at the leaves.
+        // Only run after the headup river dictionary is already built and filled
+        internal static void BuildWinLoseRateByFlopByHand(int numCard, int lastCard,
+            ulong boardSuitMask,
+            ulong boardIndexMask,
+            ulong flopSuitMask,
+            Dictionary<(ulong, ulong), (ushort, ushort)> winLoseRateByFlopByHand,
+            Dictionary<(ulong, ulong), (ushort, ushort)> winLoseRateByBoardByHand)
+        {
+            if (numCard == 5)
+            {
+                for (int lowCard = 0; lowCard < 51; lowCard++)
+                {
+                    if ((boardIndexMask & (1UL << lowCard)) != 0)
+                    {
+                        continue;
+                    }
+
+                    for (int highCard = lowCard + 1; highCard < 52; highCard++)
+                    {
+                        if ((boardIndexMask & (1UL << highCard)) != 0)
+                        {
+                            continue;
+                        }
+
+                        var flopKey = ToKeyMask(flopSuitMask, lowCard, highCard);
+                        var (curWin, curLose) = (0, 0);
+                        if (winLoseRateByFlopByHand.ContainsKey(flopKey))
+                        {
+                            (curWin, curLose) = winLoseRateByFlopByHand[flopKey];
+                        }
+                        var (addWin, addLose) = winLoseRateByBoardByHand[ToKeyMask(boardSuitMask, lowCard, highCard)];
+                        winLoseRateByFlopByHand[flopKey] = ((ushort) (curWin + addWin), (ushort) (curLose + addLose));
+                    }
+                }
+                return;
+            }
+
+            // Use the canonical size to 
+            if (numCard == 3 && flopSuitMask != SuitMaskToUnsuitMask(flopSuitMask))
+            {
+                return;
+            }
+
+            for (int nextCard = lastCard + 1; nextCard < 52; nextCard++)
+            {
+                var nextCardMask = Game.ToCardMask(nextCard);
+
+                // Move down
+                boardSuitMask |= nextCardMask;
+                boardIndexMask |= 1UL << nextCard;
+                if (numCard <= 3)
+                {
+                    flopSuitMask |= nextCardMask;
+                }
+                BuildWinLoseRateByFlopByHand(numCard + 1, nextCard, boardSuitMask, boardIndexMask, flopSuitMask,
+                    winLoseRateByFlopByHand,
+                    winLoseRateByBoardByHand);
+
+                // Backtrack
+                boardSuitMask &= ~nextCardMask;
+                boardIndexMask &= ~(1UL << nextCard);
+                if (numCard <= 3)
+                {
+                    flopSuitMask &= ~nextCardMask;
+                }
+            }
         }
 
         // Backtrack through all possible boards and fill the dictionary at the leaves.
@@ -327,7 +429,7 @@ namespace PokerBot2.GameSpace
                 {
                     curLowCard = allHandValues[index].Item2;
                     curHighCard = allHandValues[index].Item3;
-                    curWinLoseRateDictKey = (boardUnsuitMask, Game.ToCardMask(curLowCard) | Game.ToCardMask(curHighCard));
+                    curWinLoseRateDictKey = ToKeyMask(boardUnsuitMask, curLowCard, curHighCard);
                     winLoseRateByBoardByHand[curWinLoseRateDictKey]
                         = ((ushort)(start - handSeenPerCard[curLowCard] - handSeenPerCard[curHighCard]), 0);
                     index++;
@@ -352,7 +454,7 @@ namespace PokerBot2.GameSpace
                 {
                     curLowCard = allHandValues[index].Item2;
                     curHighCard = allHandValues[index].Item3;
-                    curWinLoseRateDictKey = (boardUnsuitMask, Game.ToCardMask(curLowCard) | Game.ToCardMask(curHighCard));
+                    curWinLoseRateDictKey = ToKeyMask(boardUnsuitMask, curLowCard, curHighCard);
                     var (winCount, _) = winLoseRateByBoardByHand[curWinLoseRateDictKey];
                     var loseCount = (ushort)(NUM_HANDS_PER_RIVER - 1 - start - handSeenPerCard[curLowCard] - handSeenPerCard[curHighCard]);
                     winLoseRateByBoardByHand[curWinLoseRateDictKey] = (winCount, loseCount);
