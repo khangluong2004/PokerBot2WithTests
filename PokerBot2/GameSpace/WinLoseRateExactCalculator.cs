@@ -13,7 +13,7 @@ namespace PokerBot2.GameSpace
         public const ushort NUM_OPP_HANDS_PER_RIVER = NUM_HANDS_PER_RIVER - (2 * 45 + 1); // Ignore all combo of opp. hand containing our own hole card
         internal static Dictionary<(ulong, ulong), (ushort, ushort)> winLoseRateByBoardByHand;
         internal static (uint, uint)[] winLoseRatePreFlopTable;
-        internal static Dictionary<(ulong, ulong), (ushort, ushort)> winLoseRateByFlopByHand;
+        internal static Dictionary<(ulong, ulong), (uint, uint)> winLoseRateByFlopByHand;
 
         private static void SaveDictionary<TKey, TValue>(string path, Dictionary<TKey, TValue> dict)
             where TKey: unmanaged
@@ -200,13 +200,13 @@ namespace PokerBot2.GameSpace
             return (1.0 * winCount / PREFLOP_RATE_DENOMINATOR, 1.0 * loseCount / PREFLOP_RATE_DENOMINATOR);
         }
 
-        public const uint NUM_POST_FLOP_COMBO = 16_215;//
+        public const uint NUM_POST_FLOP_COMBO = 1_081; // 47C2
         public const uint FLOP_RATE_DENOMINATOR = NUM_POST_FLOP_COMBO * NUM_OPP_HANDS_PER_RIVER;
         public static (double, double) GetWinLoseRateByFlopByHand(Span<int> board, int lowCard, int highCard)
         {
             Debug.Assert(lowCard < highCard, $"Low card {lowCard} needs to be lower than {highCard}");
             var (winCount, loseCount) = winLoseRateByFlopByHand[ToKeyMask(SuitMaskBoard(board), lowCard, highCard)];
-            return (1.0 * winCount / PREFLOP_RATE_DENOMINATOR, 1.0 * loseCount / PREFLOP_RATE_DENOMINATOR);
+            return (1.0 * winCount / FLOP_RATE_DENOMINATOR, 1.0 * loseCount / FLOP_RATE_DENOMINATOR);
         }
 
         // Backtrack through all possible boards and fill the dictionary at the leaves.
@@ -215,11 +215,12 @@ namespace PokerBot2.GameSpace
             ulong boardSuitMask,
             ulong boardIndexMask,
             ulong flopSuitMask,
-            Dictionary<(ulong, ulong), (ushort, ushort)> winLoseRateByFlopByHand,
+            Dictionary<(ulong, ulong), (uint, uint)> winLoseRateByFlopByHand,
             Dictionary<(ulong, ulong), (ushort, ushort)> winLoseRateByBoardByHand)
         {
             if (numCard == 5)
             {
+                // Go through all the canonical/unsuit hole cards
                 for (int lowCard = 0; lowCard < 51; lowCard++)
                 {
                     if ((boardIndexMask & (1UL << lowCard)) != 0)
@@ -235,13 +236,17 @@ namespace PokerBot2.GameSpace
                         }
 
                         var flopKey = ToKeyMask(flopSuitMask, lowCard, highCard);
-                        var (curWin, curLose) = (0, 0);
-                        if (winLoseRateByFlopByHand.ContainsKey(flopKey))
+                        if ((flopSuitMask | Game.ToCardMask(lowCard) | Game.ToCardMask(highCard)) != (flopKey.Item1 | flopKey.Item2)) {
+                            continue;
+                        }
+
+                        var (curWin, curLose) = (0U, 0U);
+                        if (winLoseRateByFlopByHand.TryGetValue(flopKey, out (uint, uint) value))
                         {
-                            (curWin, curLose) = winLoseRateByFlopByHand[flopKey];
+                            (curWin, curLose) = value;
                         }
                         var (addWin, addLose) = winLoseRateByBoardByHand[ToKeyMask(boardSuitMask, lowCard, highCard)];
-                        winLoseRateByFlopByHand[flopKey] = ((ushort) (curWin + addWin), (ushort) (curLose + addLose));
+                        winLoseRateByFlopByHand[flopKey] = ((curWin + addWin), (curLose + addLose));
                     }
                 }
                 return;
@@ -253,27 +258,57 @@ namespace PokerBot2.GameSpace
                 return;
             }
 
-            for (int nextCard = lastCard + 1; nextCard < 52; nextCard++)
+            // Use next card for combination generation for the first 3 cards
+            // but the next 2 cards is a permutation to keep the count correct
+            if (numCard != 3)
             {
-                var nextCardMask = Game.ToCardMask(nextCard);
-
-                // Move down
-                boardSuitMask |= nextCardMask;
-                boardIndexMask |= 1UL << nextCard;
-                if (numCard <= 3)
+                for (int nextCard = lastCard + 1; nextCard < 52; nextCard++)
                 {
-                    flopSuitMask |= nextCardMask;
+                    if ((boardIndexMask & (1UL << nextCard)) != 0)
+                    {
+                        continue;
+                    }
+                    var nextCardMask = Game.ToCardMask(nextCard);
+
+                    // Move down
+                    boardSuitMask |= nextCardMask;
+                    boardIndexMask |= 1UL << nextCard;
+                    if (numCard < 3)
+                    {
+                        flopSuitMask |= nextCardMask;
+                    }   
+                    BuildWinLoseRateByFlopByHand(numCard + 1, nextCard, boardSuitMask, boardIndexMask, flopSuitMask,
+                        winLoseRateByFlopByHand,
+                        winLoseRateByBoardByHand);
+
+                    // Backtrack
+                    boardSuitMask &= ~nextCardMask;
+                    boardIndexMask &= ~(1UL << nextCard);
+                    if (numCard < 3)
+                    {
+                        flopSuitMask &= ~nextCardMask;
+                    }  
                 }
-                BuildWinLoseRateByFlopByHand(numCard + 1, nextCard, boardSuitMask, boardIndexMask, flopSuitMask,
-                    winLoseRateByFlopByHand,
-                    winLoseRateByBoardByHand);
-
-                // Backtrack
-                boardSuitMask &= ~nextCardMask;
-                boardIndexMask &= ~(1UL << nextCard);
-                if (numCard <= 3)
+            } else
+            {
+                for (int nextCard = 0; nextCard < 52; nextCard++)
                 {
-                    flopSuitMask &= ~nextCardMask;
+                    if ((boardIndexMask & (1UL << nextCard)) != 0)
+                    {
+                        continue;
+                    }
+                    var nextCardMask = Game.ToCardMask(nextCard);
+
+                    // Move down
+                    boardSuitMask |= nextCardMask;
+                    boardIndexMask |= 1UL << nextCard;
+                    BuildWinLoseRateByFlopByHand(numCard + 1, nextCard, boardSuitMask, boardIndexMask, flopSuitMask,
+                        winLoseRateByFlopByHand,
+                        winLoseRateByBoardByHand);
+
+                    // Backtrack
+                    boardSuitMask &= ~nextCardMask;
+                    boardIndexMask &= ~(1UL << nextCard);
                 }
             }
         }
