@@ -7,7 +7,8 @@ using System.Text;
 Console.OutputEncoding = Encoding.UTF8;
 
 // Build the winrate table
-Console.WriteLine($"Warm-up to build/load the winLoseRateTable: {WinLoseRateExactCalculator.GetWinLoseRateHeadup(
+WinLoseRateExactCalculator.LoadOrBuildTables();
+Console.WriteLine($"Warm-up to build/load the winLoseRateTable: {WinLoseRateExactCalculator.GetWinLoseRateRiverHeadup(
     [0, 1, 2, 5, 7],
     9, 15
     )}");
@@ -18,7 +19,7 @@ Console.WriteLine($"Warm-up to build/load the rank tables: {Game.EvalHandRank(Ga
 
 // Test the WinRateCalc
 Span<int> testBoard = [1, 2, 3, 4, 5];
-Console.WriteLine($"Test win-rate calc {WinLoseRateExactCalculator.GetWinLoseRateHeadup(testBoard, 0, 50)}");
+Console.WriteLine($"Test win-rate calc {WinLoseRateExactCalculator.GetWinLoseRateRiverHeadup(testBoard, 0, 50)}");
 
 Logger.DebugOnlyConsoleLog("Test play: Human player vs human player");
 Arena arena = new(2, [new HumanPlayer(1), new RandomPlayer(2)]);

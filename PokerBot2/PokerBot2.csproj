@@ -24,4 +24,9 @@
     <OptimizationPreference>Speed</OptimizationPreference>
   </PropertyGroup>
 
+  <!-- The unit tests check internal classes such as WinLoseRateExactCalculator -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="PokerBot2UnitTests" />
+  </ItemGroup>
+
 </Project>

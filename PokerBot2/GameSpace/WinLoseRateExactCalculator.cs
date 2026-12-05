@@ -11,9 +11,11 @@ namespace PokerBot2.GameSpace
     {
         public const ushort NUM_HANDS_PER_RIVER = 1081; // = 47C2
         public const ushort NUM_OPP_HANDS_PER_RIVER = NUM_HANDS_PER_RIVER - (2 * 45 + 1); // Ignore all combo of opp. hand containing our own hole card
-        internal static Dictionary<(ulong, ulong), (ushort, ushort)> winLoseRateByBoardByHand;
-        internal static (uint, uint)[] winLoseRatePreFlopTable;
-        internal static Dictionary<(ulong, ulong), (uint, uint)> winLoseRateByFlopByHand;
+        // Filled by LoadOrBuildTables, which must run before the preflop and flop lookups
+        internal static Dictionary<(ulong, ulong), (ushort, ushort)> winLoseRateByBoardByHand = null!;
+        internal static (uint, uint)[] winLoseRatePreFlopTable = null!;
+        internal static Dictionary<(ulong, ulong), (uint, uint)> winLoseRateByFlopByHand = null!;
+        private static bool tablesReady;
 
         private static void SaveDictionary<TKey, TValue>(string path, Dictionary<TKey, TValue> dict)
             where TKey: unmanaged
@@ -72,8 +74,16 @@ namespace PokerBot2.GameSpace
         {
             return lowCard * 51 + highCard;
         }
-        static WinLoseRateExactCalculator()
+        // Loads the river, preflop and flop tables from AppContext.BaseDirectory, building and saving any that's
+        // missing (about 13 s and 4.3 GB with every file there). Call it once before GetWinLoseRatePreflopHeadup and
+        // GetWinLoseRateFlopHeadup; does nothing after the first call. The turn and river rates don't need it
+        public static void LoadOrBuildTables()
         {
+            if (tablesReady)
+            {
+                return;
+            }
+
             string path = Path.Combine(AppContext.BaseDirectory, WINLOSERATE_FILE);
             // Sized for every entry up front, so it never grows (each growth allocates a bigger copy of the whole table)
             winLoseRateByBoardByHand = new(NUM_RIVER_KEYS);
@@ -114,6 +124,8 @@ namespace PokerBot2.GameSpace
                 BuildWinLoseRateByFlopByHand(0, -1, 0, 0, 0, winLoseRateByFlopByHand, winLoseRateByBoardByHand);
                 SaveDictionary(flopPath, winLoseRateByFlopByHand);
             }
+
+            tablesReady = true;
         }
         
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -180,29 +192,71 @@ namespace PokerBot2.GameSpace
             var unSuitBoardMask = (k1.Item1 << 48) | (k2.Item1 << 32) | (k3.Item1 << 16) | (k4.Item1);
             var unSuitHoleMask = (k1.Item2 << 48) | (k2.Item2 << 32) | (k3.Item2 << 16) | (k4.Item2);
             return (unSuitBoardMask, unSuitHoleMask);
-        }
-
-        // Find the (win-rate, lose-rate) of (lowCard, highCard) against 1 opponent, on a 5-card board
-        public static (double, double) GetWinLoseRateHeadup(Span<int> board, int lowCard, int highCard)
-        {
-            Debug.Assert(board.Length == 5, "Board must have exactly 5 cards");
-            var (winCount, loseCount) = winLoseRateByBoardByHand[ToKeyMask(board, lowCard, highCard)];
-            return (1.0 * winCount / NUM_OPP_HANDS_PER_RIVER, 1.0 * loseCount / NUM_OPP_HANDS_PER_RIVER);
-        }
+        } 
 
         
         public const uint NUM_FIVE_CARD_BOARD_COMBO = 2_118_760; // 50C5, given a specific 2 hole cards
         public const uint PREFLOP_RATE_DENOMINATOR = NUM_FIVE_CARD_BOARD_COMBO * NUM_OPP_HANDS_PER_RIVER;
-        public static (double, double) GetWinLoseRatePreflop(int lowCard, int highCard)
+        public static (double, double) GetWinLoseRatePreflopHeadup(int lowCard, int highCard)
         {
             Debug.Assert(lowCard < highCard, $"Low card {lowCard} needs to be lower than {highCard}");
             var (winCount, loseCount) = winLoseRatePreFlopTable[ToPreFlopKey(lowCard, highCard)];
             return (1.0 * winCount / PREFLOP_RATE_DENOMINATOR, 1.0 * loseCount / PREFLOP_RATE_DENOMINATOR);
         }
 
+        // Backtrack through all possible boards and fill the dictionary at the leaves.
+        // Only run after the headup river dictionary is already built and filled
+        internal static void BuildWinLoseRatePreflop(int numCard, int lastCard,
+            ulong boardSuitMask,
+            ulong boardIndexMask,
+            (uint, uint)[] winLoseRatePreFlopTable,
+            Dictionary<(ulong, ulong), (ushort, ushort)> winLoseRateByBoardByHand)
+        {
+            if (numCard == 5)
+            {
+                for (int lowCard = 0; lowCard < 51; lowCard++)
+                {
+                    if ((boardIndexMask & (1UL << lowCard)) != 0)
+                    {
+                        continue;
+                    }
+
+                    for (int highCard = lowCard + 1; highCard < 52; highCard++)
+                    {
+                        if ((boardIndexMask & (1UL << highCard)) != 0)
+                        {
+                            continue;
+                        }
+
+                        var preflopKey = ToPreFlopKey(lowCard, highCard);
+                        var (curWin, curLose) = winLoseRatePreFlopTable[preflopKey];
+                        var (addWin, addLose) = winLoseRateByBoardByHand[ToKeyMask(boardSuitMask, lowCard, highCard)];
+                        winLoseRatePreFlopTable[preflopKey] = (curWin + addWin, curLose + addLose);
+                    }
+                }
+                return;
+            }
+
+            for (int nextCard = lastCard + 1; nextCard < 52; nextCard++)
+            {
+                var nextCardMask = Game.ToCardMask(nextCard);
+
+                // Move down
+                boardSuitMask |= nextCardMask;
+                boardIndexMask |= 1UL << nextCard;
+                BuildWinLoseRatePreflop(numCard + 1, nextCard, boardSuitMask, boardIndexMask,
+                    winLoseRatePreFlopTable,
+                    winLoseRateByBoardByHand);
+
+                // Backtrack
+                boardSuitMask &= ~nextCardMask;
+                boardIndexMask &= ~(1UL << nextCard);
+            }
+        }
+
         public const uint NUM_POST_FLOP_COMBO = 1_081; // 47C2
         public const uint FLOP_RATE_DENOMINATOR = NUM_POST_FLOP_COMBO * NUM_OPP_HANDS_PER_RIVER;
-        public static (double, double) GetWinLoseRateByFlopByHand(Span<int> board, int lowCard, int highCard)
+        public static (double, double) GetWinLoseRateFlopHeadup(Span<int> board, int lowCard, int highCard)
         {
             Debug.Assert(lowCard < highCard, $"Low card {lowCard} needs to be lower than {highCard}");
             var (winCount, loseCount) = winLoseRateByFlopByHand[ToKeyMask(SuitMaskBoard(board), lowCard, highCard)];
@@ -313,54 +367,100 @@ namespace PokerBot2.GameSpace
             }
         }
 
-        // Backtrack through all possible boards and fill the dictionary at the leaves.
-        // Only run after the headup river dictionary is already built and filled
-        internal static void BuildWinLoseRatePreflop(int numCard, int lastCard,
-            ulong boardSuitMask,
-            ulong boardIndexMask,
-            (uint, uint)[] winLoseRatePreFlopTable,
-            Dictionary<(ulong, ulong), (ushort, ushort)> winLoseRateByBoardByHand)
+        // Find the (win-rate, lose-rate) of (lowCard, highCard) against 1 opponent, on a 4-card board
+        // Compute directly, as there are only around 47k iterations to check, while caching would need 
+        // a massive dictionary to store the different (4-card board x 2 hole cards)
+        public const uint NUM_RIVER_CARD = 46;
+        public const uint TURN_DENOMINATOR = NUM_OPP_HANDS_PER_RIVER * NUM_RIVER_CARD;
+        public static (double, double) GetWinLoseRateTurnHeadup(Span<int> board, int lowCard, int highCard)
         {
-            if (numCard == 5)
+            var boardKeyMask = Game.EmptyHandKeyMask();
+            var boardIndexMask = 0UL;
+            foreach (var card in board)
             {
-                for (int lowCard=0; lowCard < 51; lowCard++)
+                boardKeyMask += Game.HandKeyMask(card);
+                boardIndexMask |= (1UL << card);
+            }
+
+            Vector128<ulong> riverCardKeyMask;
+            uint winCount = 0, loseCount = 0, winRiverCount, loseRiverCount;
+            for (int riverCard = 0; riverCard < 52; riverCard++)
+            {
+                if ((boardIndexMask & (1UL << riverCard)) != 0 || riverCard == lowCard || riverCard == highCard)
                 {
-                    if ((boardIndexMask & (1UL << lowCard)) != 0)
+                    continue;
+                }
+
+                riverCardKeyMask = Game.HandKeyMask(riverCard);
+                boardIndexMask |= (1UL << riverCard);
+                boardKeyMask += riverCardKeyMask;
+
+                (winRiverCount, loseRiverCount) = GetWinLoseCountRiverHeadup(boardIndexMask, boardKeyMask, lowCard, highCard);
+                winCount += winRiverCount;
+                loseCount += loseRiverCount;
+
+                boardIndexMask &= ~(1UL << riverCard);
+                boardKeyMask -= riverCardKeyMask;
+            }
+
+            return (1.0 * winCount / TURN_DENOMINATOR, 1.0 * loseCount / TURN_DENOMINATOR);
+        }
+
+        // Find the (win-rate, lose-rate) of (lowCard, highCard) against 1 opponent, on a 5-card board.
+        // Since there are too many 5-card board, and much less opponent hand, it's not worth caching, but compute directly
+        public static (double, double) GetWinLoseRateRiverHeadup(Span<int> board, int lowCard, int highCard)
+        {
+            var boardKeyMask = Game.EmptyHandKeyMask();
+            var boardIndexMask = 0UL;
+            foreach (var card in board) {
+                boardKeyMask += Game.HandKeyMask(card);
+                boardIndexMask |= (1UL << card);
+            }
+
+            var (winCount, loseCount) = GetWinLoseCountRiverHeadup(boardIndexMask, boardKeyMask, lowCard, highCard);
+
+            return (1.0 * winCount / NUM_OPP_HANDS_PER_RIVER, 1.0 * loseCount / NUM_OPP_HANDS_PER_RIVER);
+        }
+
+        public static (uint, uint) GetWinLoseCountRiverHeadup(ulong boardIndexMask, Vector128<ulong> boardKeyMask, int lowCard, int highCard)
+        {
+            uint winCount = 0;
+            uint loseCount = 0;
+            int handRank, ownHandRank;
+            Vector128<ulong> lowAllCardKeyMask;
+            var holeKeyMask = Game.HandKeyMask(lowCard) + Game.HandKeyMask(highCard);
+
+            ownHandRank = Game.EvalHandRank(boardKeyMask + holeKeyMask);
+
+            for (int lowAllCard = 0; lowAllCard < 51; lowAllCard++)
+            {
+                if ((boardIndexMask & (1UL << lowAllCard)) != 0 || lowAllCard == lowCard || lowAllCard == highCard)
+                {
+                    continue;
+                }
+
+                lowAllCardKeyMask = Game.HandKeyMask(lowAllCard);
+
+                for (int highAllCard = lowAllCard + 1; highAllCard < 52; highAllCard++)
+                {
+                    if ((boardIndexMask & (1UL << highAllCard)) != 0 || highAllCard == lowCard || highAllCard == highCard)
                     {
                         continue;
                     }
 
-                    for (int highCard=lowCard+1; highCard < 52; highCard++)
+                    handRank = Game.EvalHandRank(boardKeyMask + lowAllCardKeyMask + Game.HandKeyMask(highAllCard));
+                    if (handRank < ownHandRank)
                     {
-                        if ((boardIndexMask & (1UL << highCard)) != 0)
-                        {
-                            continue;
-                        }
-
-                        var preflopKey = ToPreFlopKey(lowCard, highCard);
-                        var (curWin, curLose) = winLoseRatePreFlopTable[preflopKey];
-                        var (addWin, addLose) = winLoseRateByBoardByHand[ToKeyMask(boardSuitMask, lowCard, highCard)];
-                        winLoseRatePreFlopTable[preflopKey] = (curWin + addWin, curLose + addLose);
+                        winCount++;
+                    }
+                    else if (handRank > ownHandRank)
+                    {
+                        loseCount++;
                     }
                 }
-                return;
             }
 
-            for (int nextCard = lastCard + 1; nextCard < 52; nextCard++)
-            {
-                var nextCardMask = Game.ToCardMask(nextCard);
-
-                // Move down
-                boardSuitMask |= nextCardMask;
-                boardIndexMask |= 1UL << nextCard;
-                BuildWinLoseRatePreflop(numCard + 1, nextCard, boardSuitMask, boardIndexMask,
-                    winLoseRatePreFlopTable,
-                    winLoseRateByBoardByHand);
-
-                // Backtrack
-                boardSuitMask &= ~nextCardMask;
-                boardIndexMask &= ~(1UL << nextCard);
-            }
+            return (winCount, loseCount);
         }
 
         // Backtrack through all possible boards and fill the dicitonary at the leaves.
