@@ -127,6 +127,21 @@ namespace PokerBot2.GameSpace
 
             tablesReady = true;
         }
+
+        // Wrapper to determine which function to call for pre-flop, flop, turn, river
+        // based on the number of card on board
+        public static (double, double) GetWinLoseRateHeadup(Span<int> board, int lowCard, int highCard)
+        {
+            return board.Length switch
+            {
+                0 => GetWinLoseRatePreflopHeadup(lowCard, highCard),
+                3 => GetWinLoseRateFlopHeadup(board, lowCard, highCard),
+                4 => GetWinLoseRateTurnHeadup(board, lowCard, highCard),
+                5 => GetWinLoseRateRiverHeadup(board, lowCard, highCard),
+                _ => throw new ArgumentException($"Invalid board length: {board.Length}"),
+            };
+        }
+
         
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static ulong SuitMaskBoard(Span<int> board)
