@@ -1,4 +1,7 @@
-﻿using PokerBot2.GameSpace;
+﻿using MathNet.Numerics;
+using MathNet.Numerics.Distributions;
+using PokerBot2.GameSpace;
+using System.Diagnostics;
 
 namespace PokerBot2.Agents
 {
@@ -15,7 +18,7 @@ namespace PokerBot2.Agents
         {
             this.id = id;
             stack = Game.STACK;
-            numPlayers = numPlayers;
+            this.numPlayers = numPlayers;
 
             // Prep the win-lose rate calc
             WinLoseRateExactCalculator.LoadOrBuildTables();
@@ -47,8 +50,9 @@ namespace PokerBot2.Agents
         {
             var (winRateHeadup, loseRateHeadup) = WinLoseRateExactCalculator.GetWinLoseRateHeadup(board, lowCard, highCard);
 
-            // EV(bet) = winRate * (pot + bet) + loseRate * -bet + Sum of [tieRate * (pot + bet)/split] for all possible number of tied players
-            // = winRate * pot + pot * Sum of [tieRate /split] + bet * (winRate - loseRate +  Sum of [tieRate /split])
+            // EV(bet) = winRate * pot + loseRate * -bet + Sum of [tieRate * ((pot + bet)/split - bet)] for all possible number of tied players
+            // = pot * (winRate + Sum of [tieRate /split]) + bet * (-loseRate +  Sum of [tieRate /split - tieRate])
+            // = pot * (winRate + Sum of [tieRate /split]) + bet * (-loseRate +  Sum of [tieRate /split] - tieRateAll)
             // = C + bet * Bet_mult
 
             // 2 case:
@@ -57,8 +61,39 @@ namespace PokerBot2.Agents
 
             var winRateAll = Math.Pow(winRateHeadup, numPlayers - 1);
             var loseRateAll = 1 - Math.Pow(1 - loseRateHeadup, numPlayers - 1);
-            
 
+            var tieRateHeadup = 1 - winRateHeadup - loseRateHeadup;
+            // Store Sum of [tieRate /split] across all possible split (by 1, 2, ..., n players)
+            double sumTieRateSplit = 0;
+            int N = (int) numPlayers;
+            for (int i=1; i < numPlayers; i++)
+            {
+                sumTieRateSplit += Combinatorics.Combinations(N - 1, i)
+                    * Math.Pow(tieRateHeadup, i)
+                    * Math.Pow(winRateHeadup, N - 1 - i) 
+                    * 1/(i + 1);
+            }
+
+            var betMult = sumTieRateSplit - (1 - winRateAll); // simplified sumTieRateSplit - (1 - winRateAll - loseRateAll) - loseRateAll
+            var evCall = pot * (winRateAll + sumTieRateSplit) + toCall * betMult;
+
+            Logger.DebugOnlyConsoleLog($"Player {id} [{Game.CardToString(lowCard)}, {Game.CardToString(highCard)}]: " +
+                $"evCall: {evCall}, betMult: {betMult}, winRateAll: {winRateAll}, loseRateAll: {loseRateAll}, " +
+                $"sumTieRateSplit: {sumTieRateSplit}");
+
+            if (betMult <= 0)
+            {
+                if (evCall > 0)
+                {
+                    stack -= toCall;
+                    return toCall;
+                }
+
+                return Game.FOLD_VALUE;
+            } else
+            {
+                return Game.ALL_IN_VALUE;
+            }
         }
 
         public void ReceiveDealCard(int card1, int card2)
@@ -80,6 +115,7 @@ namespace PokerBot2.Agents
         public void Reset(int playerId, int position)
         {
             id = playerId;
+            stack = Game.STACK;
         }
 
         public void WitnessShowdown(ReadOnlySpan<int> board, ReadOnlySpan<(int playerId, int card1, int card2)> shownHands)

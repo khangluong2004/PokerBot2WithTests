@@ -62,6 +62,7 @@ namespace PokerBot2.Agents
         public void Reset(int playerId, int position)
         {
             id = playerId;
+            stack = Game.STACK;
         }
 
         public void WitnessShowdown(ReadOnlySpan<int> board, ReadOnlySpan<(int playerId, int card1, int card2)> shownHands)

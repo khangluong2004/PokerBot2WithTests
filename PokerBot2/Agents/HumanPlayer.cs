@@ -25,6 +25,7 @@ namespace PokerBot2.Agents
             // Reset internal state for given position (no-op placeholder)
             playerPosition = position;
             this.playerId = playerId;
+            stack = Game.STACK;
         }
 
         public void ReceiveDealCard(int card1, int card2)

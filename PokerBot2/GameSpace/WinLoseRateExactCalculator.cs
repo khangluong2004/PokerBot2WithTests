@@ -84,24 +84,32 @@ namespace PokerBot2.GameSpace
                 return;
             }
 
-            string path = Path.Combine(AppContext.BaseDirectory, WINLOSERATE_FILE);
-            // Sized for every entry up front, so it never grows (each growth allocates a bigger copy of the whole table)
-            winLoseRateByBoardByHand = new(NUM_RIVER_KEYS);
+            // Only need this big river table to build the preflop and flop
+            string riverPath = Path.Combine(AppContext.BaseDirectory, WINLOSERATE_FILE);
+            var preflopPath = Path.Combine(AppContext.BaseDirectory, PREFLOP_WINLOSE_RATE_FILE);
+            var flopPath = Path.Combine(AppContext.BaseDirectory, FLOP_WINLOSE_RATE_FILE);
 
-            if (File.Exists(path)) {
-                LoadDictionary(path, winLoseRateByBoardByHand);
-            } else
+            if (!(File.Exists(preflopPath) && File.Exists(flopPath)))
             {
-                // Malloc all the temp big arrays and reuse
-                (int, int, int)[] allHandValues = new (int, int, int)[NUM_HANDS_PER_RIVER];
-                int[] handSeenPerCard = new int[52];
-                BuildWinLoseRateByBoardByHand(0, -1, 0, 0, Game.EmptyHandKeyMask(), winLoseRateByBoardByHand, allHandValues, handSeenPerCard);
-                SaveDictionary(path, winLoseRateByBoardByHand);
+                // Sized for every entry up front, so it never grows (each growth allocates a bigger copy of the whole table)
+                winLoseRateByBoardByHand = new(NUM_RIVER_KEYS);
+
+                if (File.Exists(riverPath))
+                {
+                    LoadDictionary(riverPath, winLoseRateByBoardByHand);
+                }
+                else
+                {
+                    // Malloc all the temp big arrays and reuse
+                    (int, int, int)[] allHandValues = new (int, int, int)[NUM_HANDS_PER_RIVER];
+                    int[] handSeenPerCard = new int[52];
+                    BuildWinLoseRateByBoardByHand(0, -1, 0, 0, Game.EmptyHandKeyMask(), winLoseRateByBoardByHand, allHandValues, handSeenPerCard);
+                    SaveDictionary(riverPath, winLoseRateByBoardByHand);
+                }
             }
 
             // Init the preflop dictionary
             winLoseRatePreFlopTable = new (uint, uint)[51 * 51 + 1]; // Based on how the key is encoded
-            var preflopPath = Path.Combine(AppContext.BaseDirectory, PREFLOP_WINLOSE_RATE_FILE);
             if (File.Exists(preflopPath))
             {
                 LoadArray(preflopPath, winLoseRatePreFlopTable);
@@ -114,7 +122,6 @@ namespace PokerBot2.GameSpace
 
             // Flop dictionary
             winLoseRateByFlopByHand = new(NUM_FLOP_KEYS);
-            var flopPath = Path.Combine(AppContext.BaseDirectory, FLOP_WINLOSE_RATE_FILE);
             if (File.Exists(flopPath))
             {
                 LoadDictionary(flopPath, winLoseRateByFlopByHand);

@@ -57,10 +57,16 @@ namespace PokerBot2
         }
 
         // Reset for a new hand: clear the history and deal from a full deck again
+        // Also reset stacks (assume cash game and infinite buy-in)
         public void Reset()
         {
             history.Clear();
             game.Reset();
+
+            for (int i = 0; i < numPlayer; i++)
+            {
+                agents[i].Reset(ids[i], (numPlayer - dealer + i) % numPlayer);
+            }
         }
 
         // The DebugOnly methods cost nothing in Release: [Conditional] removes the calls and the evaluation of their

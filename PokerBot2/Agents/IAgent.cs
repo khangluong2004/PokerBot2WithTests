@@ -6,7 +6,7 @@ namespace PokerBot2.Agents
 {
     public interface IAgent
     {
-        // 0 = dealer, 1 = small blind, 2 = big blind, and so on
+        // 0 = dealer, 1 = small blind, 2 = big blind, and so on for position
         public void Reset(int playerId, int position);
         public void ReceiveDealCard(int card1, int card2);
         public (int card1, int card2) GetDealCard();
