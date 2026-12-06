@@ -169,16 +169,16 @@ With fillers (fewer than 5 real cards) a missing kicker is rank `-1`, so values 
 | `HandRankType(int handRank)` | The `WinHandType` of a rank (`rank >> 12`) |
 | `BuildTables()` | Builds `EvalHandRank`'s tables now (about 0.6 s on the first run, about 1 ms on later ones, which load them from a file) instead of on first use. Call it once before training or timing. Does nothing once they're built, and is safe to call from several threads |
 
-Single thread on a Ryzen 9 9900X (Zen 5), random 7-card hands (the [comparison](#comparison-with-other-evaluators) has the method):
+Single thread on a Ryzen 9 9900X (Zen 5), random 7-card hands, .NET 11 JIT (the [comparison](#comparison-with-other-evaluators) has the method). The first two rows are from an older measurement:
 
 | Evaluator | ns/hand |
 |---|---|
 | Original sort-based `EvalHand` | 84.4 |
 | `EvalHand(int[])` | 11.5 |
-| `EvalHandValue(ulong)` | 8.4 |
+| `EvalHandValue(ulong)` | 8.1 |
 | `EvalHandValues` (AVX-512 batch) | 2.3 |
-| `EvalHandRank(HandKeyMask(...))`, from the 7 cards | 2.3 |
-| `EvalHandRank(keyMask)`, vector given | 1.2 |
+| `EvalHandRank(HandKeyMask(...))`, from the 7 cards | 2.2 |
+| `EvalHandRank(keyMask)`, vector given | 1.05 |
 
 ### Table-based evaluator (`EvalHandRank`)
 
@@ -455,18 +455,18 @@ ns per showdown, after subtracting the cost of an empty call:
 
 | Evaluator | Hot | L2 evicted | All evicted | Tables cold, code warm |
 |---|---|---|---|---|
-| **Heads-up** `EvalHandRank` | **12** | 58 | 447 | 227 |
-| Heads-up `EvalHandValue` per player | 26 | **38** | **175** | **64** |
-| Heads-up `EvalHandValues` (AVX-512 batch) | 30 | 45 | 261 | 73 |
-| **9 players** `EvalHandRank` | **29** | **82** | 385 | 245 |
-| 9 players `EvalHandValue` per player | 90 | 121 | **375** | 136 |
-| 9 players `EvalHandValues` (AVX-512 batch) | 45 | 100 | 699 | **98** |
+| **Heads-up** `EvalHandRank` | **10** | 47 | 397 | 261 |
+| Heads-up `EvalHandValue` per player | 23 | **36** | **153** | **54** |
+| Heads-up `EvalHandValues` (AVX-512 batch) | 27 | 43 | 232 | 59 |
+| **9 players** `EvalHandRank` | **30** | **68** | 367 | 273 |
+| 9 players `EvalHandValue` per player | 95 | 122 | **258** | 130 |
+| 9 players `EvalHandValues` (AVX-512 batch) | 48 | 105 | 620 | **88** |
 
-Measured with the greedy keys, before the key search. With the keys used now, a paired rerun put `EvalHandRank` about 9% faster heads-up with the tables cold and the code warm, and the same elsewhere within the noise; see [Searching for better `RANK_KEYS`](#searching-for-better-rank_keys). Repeated runs vary by about ±15–20% in the evicted columns. What it means:
-- **Hot, `EvalHandRank` wins**: about 2x heads-up, 1.6x at 9 players.
+Measured on 2026-12-07 with the current keys on .NET 11 (JIT), best of 2 processes. .NET 10 measured the same within the run-to-run variation, which is about ±15–20% in the evicted columns. What it means:
+- **Hot, `EvalHandRank` wins**: 2.4x heads-up, 1.6x at 9 players.
 - **Once the tables have dropped to L3**, heads-up `EvalHandValue` is already faster. At 9 players `EvalHandRank` still wins.
-- **Once they're in DRAM**, `EvalHandValue` (2 hands) or `EvalHandValues` (many hands) is 2.5–3.5x faster while their code is still cached: the table lookups become 2–3 dependent DRAM misses.
-- **When everything is cold, code included**, `EvalHandValue` still wins heads-up (2.6x) but only ties at 9 players. The AVX-512 batch loses there, because its own code is bigger.
+- **Once they're in DRAM**, `EvalHandValue` (2 hands) or `EvalHandValues` (many hands) is 3–5x faster while their code is still cached: the table lookups become 2–3 dependent DRAM misses.
+- **When everything is cold, code included**, `EvalHandValue` still wins: 2.6x heads-up, 1.4x at 9 players. The AVX-512 batch loses there, because its own code is bigger.
 
 **Why the Arena stays on `EvalHandRank`.** The tables only go cold when the agents' own work between showdowns touches megabytes of memory. That work costs microseconds to milliseconds per hand, against at most about 0.2–0.4 µs lost on evaluation. When the agents are light and evaluation is a real share of the hand, the tables stay hot, and `EvalHandRank` is the faster one.
 
@@ -496,26 +496,27 @@ PokerBot2's evaluators against 5 published ones on the same 2,000,000 random 7-c
 
 **Method.**
 - Each evaluator gets its own card format, prepared before timing (a relabeling of the 52 cards). Building the hand from its 7 cards is inside the timed loop, so every row from cards does the same job.
-- The C# evaluators run on .NET 10.0.13 (JIT). The C/C++ ones are built with both MSVC 19.51 (`/O2 /GL /arch:AVX512`) and GCC 14.2 (`-O3 -march=native`). Each is timed as the best of 7 passes after 2 warm-up passes.
+- The C# evaluators run on .NET 11.0.0 (JIT), best of 3 processes. The C/C++ ones are built with both MSVC 19.51 (`/O2 /GL /arch:AVX512`) and GCC 14.2 (`-O3 -march=native`); their numbers are from November 2026, and their code hasn't changed since (a rerun on 2026-12-07 gave OMPEval with GCC the same 1.60 ns). Each is timed as the best of 7 passes after 2 warm-up passes.
 - **Correctness.** Before timing, every evaluator's result on all 2M hands is checked against `EvalHandRank`. Equal ranks must get equal results, and better ranks strictly better results (4,809 distinct strengths appear in the sample). All of them pass.
 
 | Evaluator | Language | Method | Memory | ns/hand | M hands/s |
 |---|---|---|---|---|---|
-| **PokerBot2 `EvalHandRank`** | C# | Rank-key sum + perfect hash, flush table | 180 KB | **2.28** | 439 |
+| **PokerBot2 `EvalHandRank`** | C# | Rank-key sum + perfect hash, flush table | 180 KB | **2.17** | 461 |
 | [OMPEval](https://github.com/zekyll/OMPEval) | C++ | Rank-key sum + perfect hash, flush table | 220 KB | **1.60** GCC, 2.33 MSVC | 626 |
-| PokerBot2 `EvalHandValues` (AVX-512 batch, masks given) | C# | Bit operations, 8 hands per instruction | none | 2.32 | 430 |
-| PokerBot2 `EvalHandValue` (mask given) | C# | Bit operations | none | 8.4 | 119 |
+| PokerBot2 `EvalHandValues` (AVX-512 batch, masks given) | C# | Bit operations, 8 hands per instruction | none | 2.28 | 439 |
+| PokerBot2 `EvalHandValue` (mask given) | C# | Bit operations | none | 8.1 | 124 |
 | [PokerHandEvaluator](https://github.com/HenryRLee/PokerHandEvaluator) (phevaluator) | C | Suit hash + base-5 rank hash | 125 KB | 12.4 MSVC, 14.7 GCC | 81 |
 | [Two Plus Two](https://github.com/tangentforks/TwoPlusTwoHandEvaluator) | C | 7-step state machine | 130 MB | 21.5 GCC, 29.9 MSVC | 47 |
 | [Senzee 7-card index](https://senzee.blogspot.com/2007/01/7.html) | C++ | Perfect index of the 52-bit mask + full table | 267 MB | 28.8 MSVC, 29.3 GCC | 35 |
-| [poker.net](https://github.com/JBelthoff/poker.net) | C# | Cactus Kev 5-card, best of 21 | 50 KB | 91.0 | 11 |
+| [poker.net](https://github.com/JBelthoff/poker.net) | C# | Cactus Kev 5-card, best of 21 | 50 KB | 89.6 | 11 |
 
 M hands/s is for the fastest build.
 
 What the numbers say:
-- **The two small-table evaluators win by a wide margin.** OMPEval and `EvalHandRank` use the same technique (see [Credits](#table-based-evaluator-evalhandrank)). OMPEval built with GCC takes 30% less time than `EvalHandRank` under the .NET JIT (1.60 vs 2.28 ns); built with MSVC, the two are even (2.33 ns). The gap comes from the code the compilers generate, not from the method or from C# itself: see [`EvalHandRank` against OMPEval](#evalhandrank-against-ompeval).
+- **The two small-table evaluators win by a wide margin.** OMPEval and `EvalHandRank` use the same technique (see [Credits](#table-based-evaluator-evalhandrank)). OMPEval built with GCC takes 26% less time than `EvalHandRank` under the .NET JIT (1.60 vs 2.17 ns); built with MSVC, it takes 7% more (2.33 ns). The gap comes from the code the compilers generate, not from the method or from C# itself: see [`EvalHandRank` against OMPEval](#evalhandrank-against-ompeval).
 
-  With the hand's vector already built, `EvalHandRank`'s lookup alone is 1.2 ns.
+  With the hand's vector already built, `EvalHandRank`'s lookup alone is 1.05 ns.
+- **.NET 11 against .NET 10**, same day, same code: `EvalHandRank` takes 4% less time from the 7 cards (2.27 → 2.17 ns) and 14% less with the vector given (1.22 → 1.05 ns), and `EvalHandValue` 4% less (8.46 → 8.08 ns). `EvalHandValues` is unchanged (2.26 → 2.28 ns).
 - **The big tables lose on random hands.** Two Plus Two and Senzee read 130–267 MB tables, so a random hand is a cache miss, or several for Two Plus Two's 7 dependent steps. Two Plus Two is famous for enumerating all hands in order, where consecutive hands share their first 6 lookups and the table stays in cache. That's not how hands come at a showdown, but it is how an equity calculation can walk them (see [Hands in sequential order](#hands-in-sequential-order)).
 - **The old bit-operation evaluator** (`EvalHandValue`) needs no memory at all. Its AVX-512 batch matches `EvalHandRank` when there are many hands to evaluate together, but not for the 2 hands of a heads-up showdown.
 - **Not included**: [palmistry3](https://github.com/felixubl/palmistry3), a fast table-free evaluator with the same 4 × 16-bit suit layout as `EvalHand`. Its flush test needs arm64 NEON, so it doesn't build on x86 without rewriting it.
@@ -542,25 +543,25 @@ The evaluators:
 
 ### `EvalHandRank` against OMPEval
 
-The two use the same method and the same kind of tables (`EvalHandRank`'s are even smaller: 180 KB against 220 KB), yet OMPEval built with GCC is 30% faster. `DotnetBench jitgap` finds where the time goes. It runs the timed loop of the table above, then the same loop with one more thing removed each time that GCC's code for OMPEval doesn't do. Every variant gives the same ranks. Best of 3 processes:
+The two use the same method and the same kind of tables (`EvalHandRank`'s are even smaller: 180 KB against 220 KB), yet OMPEval built with GCC takes 26% less time. `DotnetBench jitgap` finds where the time goes. It runs the timed loop of the table above, then the same loop with one more thing removed each time that GCC's code for OMPEval doesn't do. Every variant gives the same ranks. Best of 3 processes, .NET 11 (.NET 10 in brackets, measured the same day):
 
 | | ns per hand | Comes from |
 |---|---|---|
-| `EvalHandRank` from 7 cards, as in the table above | 2.28 | |
-| without the bounds checks on the table reads | 2.16 | C#: every array index is checked |
-| without reloading the table addresses for every hand | 1.87 | the JIT: it doesn't move these reads out of the loop |
-| without the bounds check on each hand's 7 cards | **1.64** | C#, in the benchmark's loop, not in `EvalHandRank` |
+| `EvalHandRank` from 7 cards, as in the table above | 2.17 (2.25) | |
+| without the bounds checks on the table reads | 2.11 (2.15) | C#: every array index is checked |
+| without reloading the table addresses for every hand | 1.84 (1.86) | the JIT: it doesn't move these reads out of the loop |
+| without the bounds check on each hand's 7 cards | **1.59** (1.63) | C#, in the benchmark's loop, not in `EvalHandRank` |
 | OMPEval, GCC | **1.60** | |
 | OMPEval, MSVC | 2.33 | |
 
 So the gap isn't the method, and it isn't C# itself:
-- Written the way GCC compiles OMPEval, the C# loop is within 3% of it (1.64 against 1.60 ns).
-- MSVC's code for OMPEval is as slow as the JIT's code for `EvalHandRank`.
+- Written the way GCC compiles OMPEval, the C# loop is as fast as it (1.59 against 1.60 ns).
+- MSVC's code for OMPEval is slower than the JIT's code for `EvalHandRank` (2.33 against 2.17 ns).
 - One difference remains in the code: the JIT rebuilds the flush-check constant for every hand (`mov rbx, 0x888800000000`), where GCC keeps it in a register.
 
-The listings below are from `DOTNET_JitDisasm` (.NET 10) and `g++ -O3 -march=native -S` (GCC 14.2).
+The listings below are from `DOTNET_JitDisasm` (.NET 10) and `g++ -O3 -march=native -S` (GCC 14.2). .NET 11 compiles the loop the same way: the same checks, the same reloads, and the same constant rebuilt for every hand, with other registers.
 
-**1. Bounds checks on the table reads** (5%). C# checks every array index against the array's length. In `EvalHandRank` that's the 7 cards and the `RowOffsets` and `Ranks` reads (on a flush, the `Flush` read, plus an overflow check of its `ulong` index):
+**1. Bounds checks on the table reads** (3%, 4% on .NET 10). C# checks every array index against the array's length. In `EvalHandRank` that's the 7 cards and the `RowOffsets` and `Ranks` reads (on a flush, the `Flush` read, plus an overflow check of its `ulong` index):
 
 ```
 movzx    rbx, byte ptr [r11+0x01]      ; card x[1]
@@ -578,7 +579,7 @@ jae      CORINFO_HELP_RNGCHKFAIL
 
 `Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(table), index)` reads without the check. `EvalHandRank` keeps the checks on purpose: a bad card throws instead of reading memory past the table (see Limits above).
 
-**2. The table addresses, reloaded for every hand** (13%, the largest part). The tables are `static readonly` arrays, so their addresses can't change during the loop. Still, the JIT reads each one from its static field for every hand, at 2 instructions each:
+**2. The table addresses, reloaded for every hand** (12%, 13% on .NET 10). The tables are `static readonly` arrays, so their addresses can't change during the loop. Still, the JIT reads each one from its static field for every hand, at 2 instructions each:
 
 ```
 mov      rbx, 0x162DB000D00            ; where the static field CardKeyMasks is
@@ -607,7 +608,7 @@ ref ushort ranks = ref MemoryMarshal.GetArrayDataReference(RankTables.Ranks);
 
 The JIT then keeps all 4 addresses in registers for the whole loop. So the reloads are not needed because an array on the GC heap can move, as this README said before: the GC updates registers that hold references. The JIT just doesn't move these reads out of the loop.
 
-**3. The bounds check on each hand's 7 cards** (10%). `hands.AsSpan(i, 7)` checks, for every hand, that the 7 cards are inside the array:
+**3. The bounds check on each hand's 7 cards** (12%, 10% on .NET 10). `hands.AsSpan(i, 7)` checks, for every hand, that the 7 cards are inside the array:
 
 ```
 test     rcx, rcx                      ; hands != null?
@@ -624,13 +625,13 @@ GCC's loop reads the cards at a pointer that moves by 7 (`add r8, 7`), unchecked
 
 **In PokerBot2.** A showdown evaluates 2 to 9 hands, not 2M in a row, so only what happens inside `EvalHandRank` counts there: its bounds checks and its 3 table-address reads.
 - **An option, not adopted.** `EvalHandRank` can avoid both without any change for callers. It would keep copies of the tables in pinned arrays and read them through `static readonly` pointers. Once the class is initialized, the JIT compiles those pointers as constants (`mov rsi, 0x1B6B582F228`, nothing read), and a pointer has no bounds check.
-- **What the option gives.** The last row of `jitgap` measures it, with the loop above left as it is: 1.97–2.15 ns depending on the run, 9–13% less.
+- **What the option gives.** The last row of `jitgap` measures it, with the loop above left as it is: 1.92–1.94 ns on .NET 11, 12% less (1.96–1.97 ns on .NET 10, 13% less).
 - **What it costs.** A bad card would read outside the table instead of throwing.
-- **Native AOT** is slower on this loop: 3.1 ns as written, and 1.75 ns written like GCC's. This was measured in a separate harness, not in `jitgap`.
+- **Native AOT** is slower on this loop: 2.9 ns as written (3.0 on .NET 10), and 1.75 ns written like GCC's (.NET 10, measured in a separate harness, not in `jitgap`).
 
 ### Hands in sequential order
 
-The table above is for random hands. When the code that asks for evaluations can choose their order, each evaluator can reuse the work for the cards that didn't change. Two orders were measured (`seq` mode of both benchmarks, one thread, best of 2 passes):
+The table above is for random hands. When the code that asks for evaluations can choose their order, each evaluator can reuse the work for the cards that didn't change. Two orders were measured (`seq` mode of both benchmarks, one thread, best of 2 passes; the C# rows on .NET 11, best of 2 processes):
 - **All hands in order**: all 133,784,560 hands, with c0 < c1 < … < c6, as an exhaustive enumeration does. The work for the first 6 cards is done once per innermost loop.
 - **Fixed boards**: every hole-card pair (1,081) on each of 20,000 random boards, in order. This is what an equity calculation, or a CFR showdown over all holdings, does. The board's work is done once.
 
@@ -648,12 +649,12 @@ Over all hands, every evaluator's hand-type counts match the known totals. On th
 |---|---|---|---|
 | Two Plus Two | **0.29** GCC, 0.38 MSVC | **0.78** GCC, 0.81 MSVC | 21.5 |
 | OMPEval | 0.59 GCC, 0.67 MSVC | 0.90 GCC, 0.94 MSVC | 1.60 |
-| PokerBot2 `EvalHandRank` | 0.74 | 1.18 | 2.28 |
-| PokerBot2 `EvalHandValues` (AVX-512 batch) | 5.37 (batches of up to 46) | 3.14 (batches of 1,081) | 2.32 |
-| PokerBot2 `EvalHandValue` | 7.83 | 7.91 | 8.4 |
+| PokerBot2 `EvalHandRank` | 0.70 | 1.14 | 2.17 |
+| PokerBot2 `EvalHandValues` (AVX-512 batch) | 5.68 (batches of up to 46) | 2.72 (batches of 1,081) | 2.28 |
+| PokerBot2 `EvalHandValue` | 7.33 | 7.69 | 8.1 |
 | PokerHandEvaluator (phevaluator) | 7.63 GCC, 10.29 MSVC | 9.06 GCC, 10.15 MSVC | 12.4 |
 | Senzee 7-card index | 19.8 GCC, 20.0 MSVC | 12.2 MSVC, 14.2 GCC | 28.8 |
-| poker.net | 43.5 | 47.6 | 91.0 |
+| poker.net | 43.5 | 47.2 | 89.6 |
 
 **Why Two Plus Two wins in order.** Its table is a state machine: `HR[state + card]` is the next state, and the 7th lookup gives the rank.
 - With one state kept per loop level, the innermost loop does one lookup per hand, `HR[u6 + c6]`.
@@ -665,9 +666,9 @@ On random hands it's the other way round. Two Plus Two then needs all 7 lookups,
 On fixed boards the gap is small. Each hand costs Two Plus Two 2 lookups instead of 1, and every new board starts with a walk through cold parts of its table. Senzee's index jumps around its table even for hands in order, so order barely helps it.
 
 **For later: equity and CFR training.** Both can choose the order of the hands they evaluate: an equity calculation by enumeration, or CFR that evaluates every holding at a showdown. There, a sequential-order evaluator may be the better choice.
-- Two Plus Two enumerates everything at 0.29 ns per hand, 2.5x less than `EvalHandRank`, and takes 0.78 ns per hand against 1.18 on fixed boards.
+- Two Plus Two enumerates everything at 0.29 ns per hand, 2.4x less than `EvalHandRank`, and takes 0.78 ns per hand against 1.14 on fixed boards.
 - Its costs are 130 MB of memory (its own generator builds the table in about 4 s), a license that's unclear (see above), and slow lookups when the hands come in random order. So it suits batch computations that walk hands in order, not the Arena's showdowns.
-- `EvalHandRank` called in order is a middle ground: 0.74 and 1.18 ns, with 180 KB of tables.
+- `EvalHandRank` called in order is a middle ground: 0.70 and 1.14 ns, with 180 KB of tables.
 
 ## History encoding
 
@@ -691,7 +692,7 @@ What the betting loop avoids, and why:
 - **Spans passed by value** to `RoundBet` (not `ref Span`), so the JIT can keep their pointers and lengths in registers.
 - **Side-pot entitlement computed once**, just before the showdown. It used to be recomputed after every betting round, which is a 9×9 loop once anyone is all-in, even for hands that end early.
 - **No sort at showdown**: the payout takes the best hand still in (a scan over a bit-per-seat mask), pays it, and only looks further down for the side pots that hand isn't entitled to. That's usually a single pass. The insertion sort of all hands it replaces cost about 80 ns per 9-player showdown, mostly mispredicted branches. Ties go to `PaySplit`, which orders only the tied seats by entitled pot. (`Span.Sort` was never an option: its default comparer allocated 48 B per showdown under Native AOT.)
-- **Showdown hands are evaluated with `EvalHandRank`**: the board's key and mask (`HandKeyMask(board)`, one vector) are computed once, and each player adds 2 hole cards and does 1–2 table lookups. Heads-up this takes 12.5 ns instead of 24 ns, because the old AVX-512 batch only pays off for 8 hands at a time. See the [showdown numbers](#build-settings-and-performance), and [When the tables aren't in cache](#when-the-tables-arent-in-cache) for when it doesn't win.
+- **Showdown hands are evaluated with `EvalHandRank`**: the board's key and mask (`HandKeyMask(board)`, one vector) are computed once, and each player adds 2 hole cards and does 1–2 table lookups. Heads-up this takes 13 ns instead of 25 ns, because the old AVX-512 batch only pays off for 8 hands at a time. See the [showdown numbers](#build-settings-and-performance), and [When the tables aren't in cache](#when-the-tables-arent-in-cache) for when it doesn't win.
 - **`canRaise` is a bitmask** (bit per seat): re-opening the betting sets every bit in one instruction instead of filling a `bool` span, and that span's `stackalloc` is gone.
 - `DEALER_HISTORY_STATE` is a `const`, so it folds into the code.
 
@@ -709,7 +710,7 @@ Tried and not kept:
 - **Vector best-hand search at showdown** (`vpmaxsq` reduction, `vpcmpeqq` for the ties): no faster than the scalar bitmask scan in whole-hand benchmarks, and slower heads-up. With at most 9 seats, the shuffles of the horizontal max cost about as much as the scalar loop. It only won (50 → 34 ns) in a contrived test where every player had a different all-in amount.
 - **Writing the showdown history with one `CollectionsMarshal.SetCount`** instead of a `List.Add` per entry: within noise.
 
-The vector code does the same additions in the same order as the scalar code, so the results are identical. 1.28M seeded hands replay bit for bit against the previous version, with and without AVX-512. Without AVX-512, or on CPUs where .NET leaves 512-bit vectors off by default, the scalar loops run. To test that path on an AVX-512 machine, set `DOTNET_PreferredVectorBitWidth=256`, or `DOTNET_EnableAVX512=0` to turn AVX-512 off completely. (`DOTNET_EnableAVX512F=0` does nothing in .NET 10.)
+The vector code does the same additions in the same order as the scalar code, so the results are identical. 1.28M seeded hands replay bit for bit against the previous version, with and without AVX-512. Without AVX-512, or on CPUs where .NET leaves 512-bit vectors off by default, the scalar loops run. To test that path on an AVX-512 machine, set `DOTNET_PreferredVectorBitWidth=256`, or `DOTNET_EnableAVX512=0` to turn AVX-512 off completely. (`DOTNET_EnableAVX512F=0` does nothing in .NET 10 or 11.)
 
 ### Floating point
 
@@ -752,53 +753,73 @@ None of this runs in Release: `[Conditional("DEBUG")]` removes the calls and the
 
 Runtime settings (`TieredPGO`, GC) belong to the application. If training runs from a separate project that references PokerBot2, put them in that project's `.csproj`. Native AOT needs the Visual Studio "Desktop development with C++" workload. If the link step fails with `'vswhere.exe' is not recognized`, add `C:\Program Files (x86)\Microsoft Visual Studio\Installer` to `PATH` or publish from a Developer PowerShell.
 
-Measured on a Ryzen 9 9900X, Release, single thread, 1M hands per run, best run out of 3 or more processes × 5 runs (single process for "original"). The numbers include the agents' own work. "Always call" sends every hand to showdown; "mixed" folds 25%, raises 15% and goes all-in 3% of the time. All six rows run in one process, always call first, and the Native AOT binaries have 4 or more `IAgent` types. Each dated column is the code of that day, and "now" has a `WitnessShowdown` that does nothing. The 2026-10-25 columns were re-measured on 2026-11-10 and came out within 4% of this table.
+Measured on a Ryzen 9 9900X, Release, single thread, 1M hands per run, best run out of 3 or more processes × 5 runs (single process for "original"). The numbers include the agents' own work. "Always call" sends every hand to showdown; "mixed" folds 25%, raises 15% and goes all-in 3% of the time. All six rows run in one process, always call first, and the Native AOT binaries have 4 or more `IAgent` types. Each dated column is the code of that day. "Now" is the code of 2026-12-07 on .NET 11, measured that day, with a `WitnessShowdown` that does nothing. The 2026-10-25 columns were re-measured on 2026-11-10 and came out within 4% of this table.
 
 | Agents | Players | Original (ns/hand) | 2026-10-24, JIT | 2026-10-25, JIT | 2026-10-25, AOT | Now, JIT | Now, Native AOT |
 |---|---|---|---|---|---|---|---|
-| Always call | 2 | 315 | 162 | 142 | 159 | **128** | 149 |
-| Always call | 6 | 583 | 373 | 286 | 336 | **248** | 299 |
-| Always call | 9 | 758 | 498 | 331 | 411 | **333** | 420 |
-| Mixed | 2 | 294 | 148 | 133 | 134 | **125** | 127 |
-| Mixed | 6 | 785 | 563 | 471 | 466 | 443 | **434** |
-| Mixed | 9 | 1,175 | 788 | 623 | 609 | 642 | **627** |
+| Always call | 2 | 315 | 162 | 142 | 159 | **135** | 144 |
+| Always call | 6 | 583 | 373 | 286 | 336 | **253** | 273 |
+| Always call | 9 | 758 | 498 | 331 | 411 | **356** | 381 |
+| Mixed | 2 | 294 | 148 | 133 | 134 | **135** | 143 |
+| Mixed | 6 | 785 | 563 | 471 | 466 | 454 | **453** |
+| Mixed | 9 | 1,175 | 788 | 623 | 609 | **662** | 666 |
 
-That table keeps one method so that its columns compare, but training doesn't run like that: a JIT process keeps optimizing for the agents it saw first, and Native AOT depends on how many agent types the binary has. For choosing a runtime, use this table instead. Each row runs alone in its own process, on the current code:
+"Now" was 128 / 248 / 333 / 125 / 443 / 642 under the JIT and 149 / 299 / 420 / 127 / 434 / 627 under Native AOT on 2026-11-10. Three things changed since, each measured on 2026-12-07 against the same code without it, best of 3 processes:
+- **The machine measured 2–6% slower that day**: the code from before `Reset` below, on .NET 10, took 2–6% longer than its 2026-11-10 numbers.
+- **.NET 11** (it was .NET 10): the same within 3% under the JIT. Under Native AOT, always-call hands take 8–16% less time, and mixed hands 1–7% more in this one-process method (but 7–9% less when they run alone, see below).
+- **`Reset` is called on every agent at the start of every hand**: 1–5% per hand, about 1–2 ns per seat.
+
+That table keeps one method so that its columns compare, but training doesn't run like that: a JIT process keeps optimizing for the agents it saw first, and Native AOT depends on how many agent types the binary has. For choosing a runtime, use this table instead. Each row runs alone in its own process, on the current code, on .NET 11:
 
 | Agents | Players | JIT (ns/hand) | Native AOT, 4 or more `IAgent` types | Native AOT, at most 3 |
 |---|---|---|---|---|
-| Always call | 2 | 130 | 150 | **127** |
-| Always call | 6 | 246 | 302 | **223** |
-| Always call | 9 | 340 | 423 | **299** |
-| Mixed | 2 | 110 | 124 | **109** |
-| Mixed | 6 | **376** | 428 | **376** |
-| Mixed | 9 | 544 | 622 | **543** |
-| Mixed, 4 types seated in turn | 2 | **118** | 130 | Not possible |
-| Mixed, 4 types seated in turn | 6 | **419** | 444 | Not possible |
-| Mixed, 4 types seated in turn | 9 | **614** | 646 | Not possible |
+| Always call | 2 | 134 | 145 | **132** |
+| Always call | 6 | 257 | 276 | **238** |
+| Always call | 9 | 353 | 373 | **312** |
+| Mixed | 2 | 114 | 120 | **106** |
+| Mixed | 6 | 378 | 395 | **355** |
+| Mixed | 9 | 560 | 575 | **518** |
+| Mixed, 4 types seated in turn | 2 | **125** | 131 | Not possible |
+| Mixed, 4 types seated in turn | 6 | **431** | 449 | Not possible |
+| Mixed, 4 types seated in turn | 9 | **647** | 661 | Not possible |
 
-The agents in "4 types seated in turn" run the same code and differ only by their type. Heads-up seats only 2 of them.
+The agents in "4 types seated in turn" run the same code and differ only by their type. Heads-up seats only 2 of them. The "4 or more" column comes from a binary with 4 types (7 for the rows seated in turn): 7 types measure the same as 4, within 2%, on both .NET 10 and .NET 11.
+
+The same rows on .NET 10 and .NET 11, measured the same day (ns/hand, .NET 10 → .NET 11):
+
+| Agents | Players | JIT | Native AOT, 4 or more types | Native AOT, at most 3 |
+|---|---|---|---|---|
+| Always call | 2 | 133 → 134 | 157 → **145** | 129 → 132 |
+| Always call | 6 | 263 → 257 | 319 → **276** | 241 → 238 |
+| Always call | 9 | 355 → 353 | 448 → **373** | 304 → 312 |
+| Mixed | 2 | 113 → 114 | 129 → **120** | 107 → 106 |
+| Mixed | 6 | 380 → 378 | 433 → **395** | 362 → 355 |
+| Mixed | 9 | 554 → 560 | 635 → **575** | 533 → 518 |
+| Mixed, 4 types seated in turn | 2 | 120 → 125 | 130 → 131 | Not possible |
+| Mixed, 4 types seated in turn | 6 | 438 → 431 | 444 → 449 | Not possible |
+| Mixed, 4 types seated in turn | 9 | 641 → 647 | 659 → 661 | Not possible |
 
 | Hand evaluator, random 7-card hands (ns/hand) | JIT | Native AOT, default CPU | Native AOT, `IlcInstructionSet=native` |
 |---|---|---|---|
-| `EvalHandRank(HandKeyMask(...))`, from the 7 cards | 2.3 | 3.1 | 3.1 |
-| `EvalHandValue` (scalar, mask given) | 8.4 | 9.1 | 7.9 |
-| `EvalHandValues` (batch, masks given) | 2.3 | 9.2 (no AVX-512) | 2.1 |
+| `EvalHandRank(HandKeyMask(...))`, from the 7 cards | 2.2 | 2.9 | 2.9 |
+| `EvalHandValue` (scalar, mask given) | 8.1 | 8.4 | 7.6 |
+| `EvalHandValues` (batch, masks given) | 2.3 | 8.5 (no AVX-512) | 2.1 |
 
 | Showdown evaluation, ns per showdown (JIT) | 2 players | 6 players | 9 players |
 |---|---|---|---|
-| Before: hand masks + `EvalHandValues` | 24.3 | 66.3 | 44.8 |
-| Now: `HandKeyMask(board)` once + `EvalHandRank` per player | **12.5** (1.9x) | **22.0** (3.0x) | **28.5** (1.6x) |
+| Before: hand masks + `EvalHandValues` | 25.4 | 69.1 | 46.6 |
+| Now: `HandKeyMask(board)` once + `EvalHandRank` per player | **13.3** (1.9x) | **23.1** (3.0x) | **29.0** (1.6x) |
 
-The 6-player case gained the most because the old batch only vectorizes groups of 8 hands, so 6 players ran 6 scalar evaluations.
+The 6-player case gained the most because the old batch only vectorizes groups of 8 hands, so 6 players ran 6 scalar evaluations. On .NET 10, the same day: 24.5 / 66.9 / 45.4 ns before and 12.7 / 22.2 / 28.2 ns now, so .NET 11 is 3–5% slower here.
 
 What the measurements say:
-- **The JIT is the safer choice for training**: 13–24% ahead of Native AOT once the binary has 4 or more `IAgent` types, and 5–10% ahead with different types at the table. Prefer `dotnet run -c Release` for training. Native AOT starts instantly.
-- **Native AOT only catches up with at most 3 `IAgent` types in the binary**: it then ties the JIT with mixed agents, and leads by 2–12% with always-call agents. It compiles the whole program, so with up to 3 types it can check for each type and skip the interface call. At 4 types `RoundBet` is back to plain interface calls, and hands take 14–41% longer. A type counts even if it's never seated. `HumanPlayer` counts too, because `PokerBot2/Program.cs` constructs it and that `Main` is compiled in even when a separate project references PokerBot2. That leaves room for 2 agent types of your own.
-- **The JIT's PGO stays with the agents it saw first**: running mixed agents after always-call agents in one process takes 13–18% longer than running them alone (125 / 443 / 642 against 110 / 376 / 544 ns/hand). Warm up on the agents you train with. Seating 4 different types instead of 1 costs the JIT 7–13%, and Native AOT 3–6%.
+- **The JIT is the safer choice for training**: 3–8% ahead of Native AOT once the binary has 4 or more `IAgent` types (13–24% on .NET 10), and 2–5% ahead with different types at the table. Prefer `dotnet run -c Release` for training. Native AOT starts instantly.
+- **Native AOT only pulls ahead with at most 3 `IAgent` types in the binary**: it then leads the JIT by 1–11% with always-call agents and 6–8% with mixed agents. It compiles the whole program, so with up to 3 types it can check for each type and skip the interface call. At 4 types `RoundBet` is back to plain interface calls, and hands take 10–20% longer (19–47% on .NET 10). A type counts even if it's never seated. `HumanPlayer` and `EVPlayer` count too, because `PokerBot2/Program.cs` constructs both, and that `Main` is compiled in even when a separate project references PokerBot2. That leaves room for 1 agent type of your own.
+- **The JIT's PGO stays with the agents it saw first**: running mixed agents after always-call agents in one process takes 18–20% longer than running them alone (135 / 454 / 662 against 114 / 378 / 560 ns/hand). Warm up on the agents you train with. Seating 4 different types instead of 1 costs the JIT 9–16%.
+- **On .NET 11, Native AOT also slows down when the agent types change**: mixed agents after always-call agents take 15–19% longer than alone (143 / 453 / 666 against 120 / 395 / 575 ns/hand; 4–5% on .NET 10), and seating 4 types instead of 1 costs 11–15% (1–3% on .NET 10). .NET 11's gain under Native AOT shows when the same agent type plays throughout: with 4 types seated in turn, both versions measure the same.
 - **Train unseeded** when throughput matters (`new Arena(numPlayer, agents)`): a seeded `Random` uses the slower legacy algorithm and costs about 5–8% per hand with these benchmark agents.
 - **Native AOT without `IlcInstructionSet=native` loses AVX-512 and LZCNT**, and the batch evaluator gets 4x slower. That's why the setting is on. `EvalHandRank` doesn't need either, so it runs at the same speed with or without the setting. It is about 35% slower under Native AOT than under the JIT.
-- **Dynamic PGO is worth 10–20% with always-call agents**, and `DOTNET_TieredCompilation=0` loses it too. The GC setting makes no difference. 9 players, always call / mixed, in one process (ns/hand): default 333 / 642, `DOTNET_TieredPGO=0` 400 / 623, `DOTNET_TieredCompilation=0` 407 / 628, `DOTNET_gcServer=0` 336 / 644. Mixed agents come out ahead with PGO off here only because PGO saw always-call agents first. Run alone with PGO on, they take 544.
+- **Dynamic PGO is worth 11–25% with always-call agents**, and `DOTNET_TieredCompilation=0` loses it too. The GC setting makes no difference. 9 players, always call / mixed, in one process, .NET 11 (ns/hand): default 356 / 662, `DOTNET_TieredPGO=0` 444 / 667, `DOTNET_TieredCompilation=0` 443 / 664, `DOTNET_gcServer=0` 355 / 640. Mixed agents measure the same with PGO off here only because PGO saw always-call agents first. Run alone with PGO on, they take 560.
 - **Not enabled on purpose**: `SkipLocalsInit` showed no measurable gain (the `stackalloc` buffers are at most 9 entries), and the code relies on them starting at zero. Disabling tiered compilation gave no gain and turns off dynamic PGO.
 
 ## Known limitations
@@ -809,6 +830,25 @@ What the measurements say:
 - Hands that end because everyone else folded don't write showdown entries.
 
 ## Changelog
+
+### 2026-12-07
+
+Runtime:
+- **.NET 11**: every project targets `net11.0`, and Native AOT builds with ILCompiler 11.0.0. Measured against .NET 10 on the same day, best of 3 processes:
+  - **Native AOT with 4 or more `IAgent` types**: 7–17% less time per hand when each configuration runs alone. It trails the JIT by 3–8% instead of 13–24%.
+  - **Native AOT with at most 3 types**: the same within 3%, 1–11% ahead of the JIT.
+  - **Native AOT now also slows down when the agent types change** within a process: mixed agents after always-call agents take 15–19% longer than alone (4–5% on .NET 10), and 4 types seated in turn get none of the gain above.
+  - **The JIT** is the same within 4% per hand. `EvalHandRank` takes 4% less time from the 7 cards (2.27 → 2.17 ns) and 14% less with the vector given (1.22 → 1.05 ns). A whole showdown measures 3–5% slower.
+  - In sequential order, `EvalHandValues` is 9% slower over all hands (5.22 → 5.68 ns) and 9% faster on fixed boards (3.00 → 2.72 ns).
+  - `jitgap`: .NET 11 compiles `EvalHandRank`'s loop the same way, and written like GCC's code it now matches OMPEval (1.59 against 1.60 ns).
+
+Behaviour (commit `12d2a71`, documented here):
+- **The arena calls `IAgent.Reset(playerId, position)` on every agent at the start of every hand**, and `HumanPlayer`, `EVPlayer` and `RandomPlayer` reset their stack to `Game.STACK` in it: every hand starts from 2,500 chips, as in a cash game where everyone rebuys. See the [agent contract](#agent-contract-iagent). It's gone from Known limitations. Cost: 1–5% per hand, about 1–2 ns per seat, against the same code without the loop (JIT and Native AOT, .NET 10 and 11).
+
+Benchmarks:
+- Every .NET table was measured again on 2026-12-07, on .NET 11. The machine measured 2–6% slower that day: the code from before `Reset`, on .NET 10, against its numbers of 2026-11-10. The C/C++ evaluators weren't measured again (their code hasn't changed); one reference run matched OMPEval's 1.60 ns with GCC.
+- `PokerBot2/Program.cs` now constructs `HumanPlayer` and `EVPlayer`, so Native AOT's "at most 3 types" leaves room for 1 agent type of your own.
+- [When the tables aren't in cache](#when-the-tables-arent-in-cache) is now measured with the current keys. With everything cold, `EvalHandValue` now wins at 9 players too (1.4x).
 
 ### 2026-11-29
 
