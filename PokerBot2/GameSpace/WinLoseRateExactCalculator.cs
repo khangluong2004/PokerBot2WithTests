@@ -128,6 +128,14 @@ namespace PokerBot2.GameSpace
             tablesReady = true;
         }
 
+        // Adjust the win-lose rate according to the number of people
+        public static (double, double) GetWinLoseRate(Span<int> board, int lowCard, int highCard, uint numPlayers)
+        {
+            var (winRate, loseRate) = GetWinLoseRateHeadup(board, lowCard, highCard);
+            // To win: needs to win against everyone, to lose: lose to any one of them
+            return (Math.Pow(winRate, numPlayers - 1), 1 - Math.Pow(1 - loseRate, numPlayers - 1));
+        }
+
         // Wrapper to determine which function to call for pre-flop, flop, turn, river
         // based on the number of card on board
         public static (double, double) GetWinLoseRateHeadup(Span<int> board, int lowCard, int highCard)
