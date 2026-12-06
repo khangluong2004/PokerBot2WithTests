@@ -15,7 +15,7 @@ A fast No-Limit Texas Hold'em engine for training poker bots in house. It deals 
 |---|---|
 | Players | 2 to 9 (`new Arena(numPlayer, agents, seed)`, `seed` optional) |
 | Blinds | Small blind 10, big blind 20 (`Game.SMALL_BLIND`, `Game.BIG_BLIND`) |
-| Starting stack | 2500 (`Game.STACK`); agents own their stack |
+| Starting stack | 2500 (`Game.STACK`); agents own their stack, and the agents in `Agents/` reset it every hand |
 | Betting | No limit. Bets can be fractional (`double`) |
 
 **Order of play** (`Arena.RoundPlay`, one hand per call):
@@ -53,6 +53,7 @@ double Play(IList<int> history, Span<int> board, double toCall, double minRaise,
 
 - `toCall` is the exact number of chips needed to call, and `minRaise` is the minimum extra on top. `minRaise` is `+∞` when the player may not raise, i.e. a short all-in didn't reopen betting. To call, return `toCall` itself (not a recomputed amount): the arena compares the return value against it exactly. `pot` is every chip put in so far this hand, blinds included, before this action.
 - **Agents manage their own stack.** `Play` must subtract whatever it returns (fold and all-in excepted). The arena charges blinds with `ReceiveReturn(-blind)` and pays winnings with `ReceiveReturn(amount)`.
+- `Reset(playerId, position)` is called on every agent at the start of every hand, before the cards are dealt. `position` counts seats from the dealer: 0 is the dealer, 1 the seat to its left, and so on. Heads-up the dealer posts the small blind, so there 1 is the big blind. `HumanPlayer`, `EVPlayer` and `RandomPlayer` set their stack back to `Game.STACK` in it, as in a cash game where everyone rebuys, so every hand starts from 2,500 chips.
 - `GetDealCard()` returns the hole cards from `ReceiveDealCard`. `GetId()` must be unique per player and fit in 4 bits (`0..15`, and not `11`, see the history encoding). The arena reads the ids when it's created and again at the start of every hand.
 - `WitnessShowdown(board, shownHands)` is called on every agent at a showdown, before the pot is paid, including agents that folded. `board` is all 5 cards: an agent that folded, or stopped being asked to act because of all-ins, hasn't seen them all through `Play`. `shownHands` holds `(playerId, card1, card2)` for each player still in the hand, in seat order. As at a real table, folded hands stay hidden, and a hand won because everyone else folded shows nothing. The spans only live for the call, so copy what you want to keep.
 - The arena copies the agent list when it's created. To change who sits at the table, create a new `Arena`.
@@ -806,7 +807,6 @@ What the measurements say:
 - `EvalHandRank` takes exactly 7 cards (5 board + 2 hole). For the flop or the turn, use `EvalHand` / `EvalHandValue`.
 - The history only keeps integer parts. Use `toCall` / `minRaise` for exact amounts.
 - Hands that end because everyone else folded don't write showdown entries.
-- `IAgent.Reset(playerId, position)` is never called by the arena.
 
 ## Changelog
 
