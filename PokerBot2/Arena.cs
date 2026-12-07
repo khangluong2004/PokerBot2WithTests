@@ -34,6 +34,8 @@ namespace PokerBot2
         //   for each player: first 4 bits for playerId, the rest for their PnL (integer part, signed, decode with >> 4)
         // Concrete List (not IList) so Add is not an interface call; capacity is kept across hands
         readonly List<int> history = new(256);
+        public const int FOLD_BIT = 20;
+        public const int ALL_IN_BIT = 21;
         readonly Game game;
 #if DEBUG
         // Each seat's stack when the current hand started, for DebugOnlyLogPnL. Set by RoundPlay, so it stays 0 when a

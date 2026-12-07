@@ -11,14 +11,16 @@ namespace PokerBot2.Agents
         private double stack;
         private int highCard, lowCard;
         private uint numPlayers;
+        private uint activePlayers;
+        private int historyPointer;
 
-        // Simple EV player, computing equity assuming winning amount is pot + bet,
-        // ignoring opponent's potential actions
         public EVPlayer(int id, uint numPlayers)
         {
             this.id = id;
             stack = Game.STACK;
             this.numPlayers = numPlayers;
+            activePlayers = numPlayers;
+            historyPointer = 0;
 
             // Prep the win-lose rate calc
             WinLoseRateExactCalculator.LoadOrBuildTables();
@@ -46,8 +48,22 @@ namespace PokerBot2.Agents
             return stack;
         }
 
+        private void ProcessHistory(IList<int> history)
+        {
+            for (int i=historyPointer; i < history.Count; i++)
+            {
+                if ((history[i] & (1 << Arena.FOLD_BIT)) != 0 )
+                {
+                    activePlayers--;
+                }
+            }
+
+            historyPointer = history.Count;
+        }
+
         public double Play(IList<int> history, Span<int> board, double toCall, double minRaise, double pot)
         {
+            ProcessHistory(history);
             var (winRateHeadup, loseRateHeadup) = WinLoseRateExactCalculator.GetWinLoseRateHeadup(board, lowCard, highCard);
 
             // EV(bet) = winRate * pot + loseRate * -bet + Sum of [tieRate * ((pot + bet)/split - bet)] for all possible number of tied players
@@ -56,17 +72,17 @@ namespace PokerBot2.Agents
             // = C + bet * Bet_mult
 
             // 2 case:
-            // if Bet_mult <= 0: check/call of EV is positive (to minimize bet).
+            // if Bet_mult <= 0 (never happen :0): check/call of EV is positive (to minimize bet).
             // if Bet_mult > 0: All-in (maximize bet and maximize EV)
 
-            var winRateAll = Math.Pow(winRateHeadup, numPlayers - 1);
-            var loseRateAll = 1 - Math.Pow(1 - loseRateHeadup, numPlayers - 1);
+            var winRateAll = Math.Pow(winRateHeadup, activePlayers - 1);
+            var loseRateAll = 1 - Math.Pow(1 - loseRateHeadup, activePlayers - 1);
 
             var tieRateHeadup = 1 - winRateHeadup - loseRateHeadup;
             // Store Sum of [tieRate /split] across all possible split (by 1, 2, ..., n players)
             double sumTieRateSplit = 0;
-            int N = (int) numPlayers;
-            for (int i=1; i < numPlayers; i++)
+            int N = (int) activePlayers;
+            for (int i=1; i < N; i++)
             {
                 sumTieRateSplit += Combinatorics.Combinations(N - 1, i)
                     * Math.Pow(tieRateHeadup, i)
@@ -85,13 +101,25 @@ namespace PokerBot2.Agents
             {
                 if (evCall > 0)
                 {
+                    if (toCall >= stack)
+                    {
+                        return Game.ALL_IN_VALUE;
+                    }
+
                     stack -= toCall;
                     return toCall;
+                }
+
+                // Check for free
+                if (toCall == 0)
+                {
+                    return 0;
                 }
 
                 return Game.FOLD_VALUE;
             } else
             {
+                // Unreachable with this EV calc
                 return Game.ALL_IN_VALUE;
             }
         }
@@ -116,6 +144,8 @@ namespace PokerBot2.Agents
         {
             id = playerId;
             stack = Game.STACK;
+            activePlayers = numPlayers;
+            historyPointer = 0;
         }
 
         public void WitnessShowdown(ReadOnlySpan<int> board, ReadOnlySpan<(int playerId, int card1, int card2)> shownHands)
