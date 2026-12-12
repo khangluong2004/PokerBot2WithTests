@@ -72,8 +72,8 @@ namespace PokerBot2.Agents
             // = C + bet * Bet_mult
 
             // 2 case:
-            // if Bet_mult <= 0 (never happen :0): check/call of EV is positive (to minimize bet).
-            // if Bet_mult > 0: All-in (maximize bet and maximize EV)
+            // if Bet_mult <= 0: check/call of EV is positive (to minimize bet).
+            // if Bet_mult > 0 (never happen :0): All-in (maximize bet and maximize EV)
 
             var winRateAll = Math.Pow(winRateHeadup, activePlayers - 1);
             var loseRateAll = 1 - Math.Pow(1 - loseRateHeadup, activePlayers - 1);
