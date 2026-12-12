@@ -36,8 +36,29 @@ namespace PokerBot2.Agents
             var action = Random.Shared.Next(3);
             switch (action) {
                 case 0: return Game.FOLD_VALUE;
-                case 1: return (toCall >= stack ? Game.ALL_IN_VALUE : toCall);
-                case 2: var raise = Math.Max(pot, minRaise); return (raise >= stack ? Game.ALL_IN_VALUE : raise);
+                case 1: 
+                    {
+                        if (toCall >= stack)
+                        {
+                            return Game.ALL_IN_VALUE;
+                        } else
+                        {
+                            stack -= toCall;
+                            return toCall;
+                        }
+                    }
+                case 2:
+                    {
+                        var raise = toCall +  Math.Max(pot, minRaise);
+                        if (raise >= stack)
+                        {
+                            return Game.ALL_IN_VALUE;
+                        } else
+                        {
+                            stack -= raise;
+                            return raise;
+                        }
+                    }
             }
 
             throw new ArithmeticException("Random picks invalid value");
