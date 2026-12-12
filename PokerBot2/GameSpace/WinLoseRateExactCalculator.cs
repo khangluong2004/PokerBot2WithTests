@@ -10,7 +10,7 @@ namespace PokerBot2.GameSpace
     internal static class WinLoseRateExactCalculator
     {
         public const ushort NUM_HANDS_PER_RIVER = 1081; // = 47C2
-        public const ushort NUM_OPP_HANDS_PER_RIVER = NUM_HANDS_PER_RIVER - (2 * 45 + 1); // Ignore all combo of opp. hand containing our own hole card
+        public const ushort NUM_OPP_HANDS_PER_RIVER = NUM_HANDS_PER_RIVER - (2 * (Game.DECK_SIZE - Game.HAND_SIZE) + 1); // Ignore all combo of opp. hand containing our own hole card
         // Filled by LoadOrBuildTables, which must run before the preflop and flop lookups
         internal static Dictionary<(ulong, ulong), (ushort, ushort)> winLoseRateByBoardByHand = null!;
         internal static (uint, uint)[] winLoseRatePreFlopTable = null!;
@@ -70,9 +70,12 @@ namespace PokerBot2.GameSpace
         public const string PREFLOP_WINLOSE_RATE_FILE = "PreFlopWinLoseRate.bin";
         public const string FLOP_WINLOSE_RATE_FILE = "FlopWinLoseRate.bin";
 
+        // Keys of 2 cards with lowCard < highCard: lowCard is at most 50, so the largest key is 50 * 51 + 51
+        private const int TWO_CARD_KEY_STRIDE = Game.DECK_SIZE - 1;
+        private const int NUM_TWO_CARD_KEYS = TWO_CARD_KEY_STRIDE * TWO_CARD_KEY_STRIDE + 1;
         private static int ToPreFlopKey(int lowCard, int highCard)
         {
-            return lowCard * 51 + highCard;
+            return lowCard * TWO_CARD_KEY_STRIDE + highCard;
         }
         // Loads the river, preflop and flop tables from AppContext.BaseDirectory, building and saving any that's
         // missing (about 13 s and 4.3 GB with every file there). Call it once before GetWinLoseRatePreflopHeadup and
@@ -102,14 +105,14 @@ namespace PokerBot2.GameSpace
                 {
                     // Malloc all the temp big arrays and reuse
                     (int, int, int)[] allHandValues = new (int, int, int)[NUM_HANDS_PER_RIVER];
-                    int[] handSeenPerCard = new int[52];
+                    int[] handSeenPerCard = new int[Game.DECK_SIZE];
                     BuildWinLoseRateByBoardByHand(0, -1, 0, 0, Game.EmptyHandKeyMask(), winLoseRateByBoardByHand, allHandValues, handSeenPerCard);
                     SaveDictionary(riverPath, winLoseRateByBoardByHand);
                 }
             }
 
             // Init the preflop dictionary
-            winLoseRatePreFlopTable = new (uint, uint)[51 * 51 + 1]; // Based on how the key is encoded
+            winLoseRatePreFlopTable = new (uint, uint)[NUM_TWO_CARD_KEYS];
             if (File.Exists(preflopPath))
             {
                 LoadArray(preflopPath, winLoseRatePreFlopTable);
@@ -149,10 +152,10 @@ namespace PokerBot2.GameSpace
         {
             return board.Length switch
             {
-                0 => GetWinLoseRatePreflopHeadup(lowCard, highCard),
-                3 => GetWinLoseRateFlopHeadup(board, lowCard, highCard),
-                4 => GetWinLoseRateTurnHeadup(board, lowCard, highCard),
-                5 => GetWinLoseRateRiverHeadup(board, lowCard, highCard),
+                Game.PREFLOP_BOARD_SIZE => GetWinLoseRatePreflopHeadup(lowCard, highCard),
+                Game.FLOP_BOARD_SIZE => GetWinLoseRateFlopHeadup(board, lowCard, highCard),
+                Game.TURN_BOARD_SIZE => GetWinLoseRateTurnHeadup(board, lowCard, highCard),
+                Game.RIVER_BOARD_SIZE => GetWinLoseRateRiverHeadup(board, lowCard, highCard),
                 _ => throw new ArgumentException($"Invalid board length: {board.Length}"),
             };
         }
@@ -161,7 +164,7 @@ namespace PokerBot2.GameSpace
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static ulong SuitMaskBoard(Span<int> board)
         {
-            Debug.Assert(board.Length <= 5, "Board must have <= 5 cards");
+            Debug.Assert(board.Length <= Game.RIVER_BOARD_SIZE, "Board must have <= 5 cards");
             ulong suitMask = 0;
             foreach (var card in board) {
                 suitMask |= Game.ToCardMask(card);
@@ -191,14 +194,14 @@ namespace PokerBot2.GameSpace
 
         internal static ulong SuitMaskToUnsuitMask(ulong suitMask)
         {
-            var k1 = suitMask & 0xFFFF;
-            var k2 = (suitMask >> 16) & 0xFFFF;
-            var k3 = (suitMask >> 32) & 0xFFFF;
-            var k4 = (suitMask >> 48) & 0xFFFF;
+            var k1 = suitMask & Game.SUIT_LANE_MASK;
+            var k2 = (suitMask >> Game.SUIT_LANE_BITS) & Game.SUIT_LANE_MASK;
+            var k3 = (suitMask >> (2 * Game.SUIT_LANE_BITS)) & Game.SUIT_LANE_MASK;
+            var k4 = (suitMask >> (3 * Game.SUIT_LANE_BITS)) & Game.SUIT_LANE_MASK;
 
             FastSort4Elems(ref k1, ref k2, ref k3, ref k4);
 
-            return (k1 << 48) | (k2 << 32) | (k3 << 16) | (k4);
+            return (k1 << (3 * Game.SUIT_LANE_BITS)) | (k2 << (2 * Game.SUIT_LANE_BITS)) | (k3 << Game.SUIT_LANE_BITS) | (k4);
         }
 
         // Use the key for the dictionary being: the suit mask for the 7-card (the 5 card on board,
@@ -213,14 +216,16 @@ namespace PokerBot2.GameSpace
         {
             var keyMask = boardSuitMask;
             var holeMask = Game.ToCardMask(lowCard) | Game.ToCardMask(highCard);
-            var k1 = (keyMask & 0xFFFF, holeMask & 0xFFFF);
-            var k2 = ((keyMask >> 16) & 0xFFFF, (holeMask >> 16) & 0xFFFF);
-            var k3 = ((keyMask >> 32) & 0xFFFF, (holeMask >> 32) & 0xFFFF);
-            var k4 = ((keyMask >> 48) & 0xFFFF, (holeMask >> 48) & 0xFFFF);
+            var k1 = (keyMask & Game.SUIT_LANE_MASK, holeMask & Game.SUIT_LANE_MASK);
+            var k2 = ((keyMask >> Game.SUIT_LANE_BITS) & Game.SUIT_LANE_MASK, (holeMask >> Game.SUIT_LANE_BITS) & Game.SUIT_LANE_MASK);
+            var k3 = ((keyMask >> (2 * Game.SUIT_LANE_BITS)) & Game.SUIT_LANE_MASK, (holeMask >> (2 * Game.SUIT_LANE_BITS)) & Game.SUIT_LANE_MASK);
+            var k4 = ((keyMask >> (3 * Game.SUIT_LANE_BITS)) & Game.SUIT_LANE_MASK, (holeMask >> (3 * Game.SUIT_LANE_BITS)) & Game.SUIT_LANE_MASK);
 
             FastSort4Elems(ref k1, ref k2, ref k3, ref k4);
-            var unSuitBoardMask = (k1.Item1 << 48) | (k2.Item1 << 32) | (k3.Item1 << 16) | (k4.Item1);
-            var unSuitHoleMask = (k1.Item2 << 48) | (k2.Item2 << 32) | (k3.Item2 << 16) | (k4.Item2);
+            var unSuitBoardMask = (k1.Item1 << (3 * Game.SUIT_LANE_BITS)) | (k2.Item1 << (2 * Game.SUIT_LANE_BITS))
+                | (k3.Item1 << Game.SUIT_LANE_BITS) | (k4.Item1);
+            var unSuitHoleMask = (k1.Item2 << (3 * Game.SUIT_LANE_BITS)) | (k2.Item2 << (2 * Game.SUIT_LANE_BITS))
+                | (k3.Item2 << Game.SUIT_LANE_BITS) | (k4.Item2);
             return (unSuitBoardMask, unSuitHoleMask);
         } 
 
@@ -242,16 +247,16 @@ namespace PokerBot2.GameSpace
             (uint, uint)[] winLoseRatePreFlopTable,
             Dictionary<(ulong, ulong), (ushort, ushort)> winLoseRateByBoardByHand)
         {
-            if (numCard == 5)
+            if (numCard == Game.RIVER_BOARD_SIZE)
             {
-                for (int lowCard = 0; lowCard < 51; lowCard++)
+                for (int lowCard = 0; lowCard < Game.DECK_SIZE - 1; lowCard++)
                 {
                     if ((boardIndexMask & (1UL << lowCard)) != 0)
                     {
                         continue;
                     }
 
-                    for (int highCard = lowCard + 1; highCard < 52; highCard++)
+                    for (int highCard = lowCard + 1; highCard < Game.DECK_SIZE; highCard++)
                     {
                         if ((boardIndexMask & (1UL << highCard)) != 0)
                         {
@@ -267,7 +272,7 @@ namespace PokerBot2.GameSpace
                 return;
             }
 
-            for (int nextCard = lastCard + 1; nextCard < 52; nextCard++)
+            for (int nextCard = lastCard + 1; nextCard < Game.DECK_SIZE; nextCard++)
             {
                 var nextCardMask = Game.ToCardMask(nextCard);
 
@@ -302,17 +307,17 @@ namespace PokerBot2.GameSpace
             Dictionary<(ulong, ulong), (uint, uint)> winLoseRateByFlopByHand,
             Dictionary<(ulong, ulong), (ushort, ushort)> winLoseRateByBoardByHand)
         {
-            if (numCard == 5)
+            if (numCard == Game.RIVER_BOARD_SIZE)
             {
                 // Go through all the canonical/unsuit hole cards
-                for (int lowCard = 0; lowCard < 51; lowCard++)
+                for (int lowCard = 0; lowCard < Game.DECK_SIZE - 1; lowCard++)
                 {
                     if ((boardIndexMask & (1UL << lowCard)) != 0)
                     {
                         continue;
                     }
 
-                    for (int highCard = lowCard + 1; highCard < 52; highCard++)
+                    for (int highCard = lowCard + 1; highCard < Game.DECK_SIZE; highCard++)
                     {
                         if ((boardIndexMask & (1UL << highCard)) != 0)
                         {
@@ -337,16 +342,16 @@ namespace PokerBot2.GameSpace
             }
 
             // Use the canonical size to 
-            if (numCard == 3 && flopSuitMask != SuitMaskToUnsuitMask(flopSuitMask))
+            if (numCard == Game.FLOP_BOARD_SIZE && flopSuitMask != SuitMaskToUnsuitMask(flopSuitMask))
             {
                 return;
             }
 
             // Use next card for combination generation for the first 3 cards
             // but the next 2 cards is a permutation to keep the count correct
-            if (numCard != 3)
+            if (numCard != Game.FLOP_BOARD_SIZE)
             {
-                for (int nextCard = lastCard + 1; nextCard < 52; nextCard++)
+                for (int nextCard = lastCard + 1; nextCard < Game.DECK_SIZE; nextCard++)
                 {
                     if ((boardIndexMask & (1UL << nextCard)) != 0)
                     {
@@ -357,7 +362,7 @@ namespace PokerBot2.GameSpace
                     // Move down
                     boardSuitMask |= nextCardMask;
                     boardIndexMask |= 1UL << nextCard;
-                    if (numCard < 3)
+                    if (numCard < Game.FLOP_BOARD_SIZE)
                     {
                         flopSuitMask |= nextCardMask;
                     }   
@@ -368,14 +373,14 @@ namespace PokerBot2.GameSpace
                     // Backtrack
                     boardSuitMask &= ~nextCardMask;
                     boardIndexMask &= ~(1UL << nextCard);
-                    if (numCard < 3)
+                    if (numCard < Game.FLOP_BOARD_SIZE)
                     {
                         flopSuitMask &= ~nextCardMask;
                     }  
                 }
             } else
             {
-                for (int nextCard = 0; nextCard < 52; nextCard++)
+                for (int nextCard = 0; nextCard < Game.DECK_SIZE; nextCard++)
                 {
                     if ((boardIndexMask & (1UL << nextCard)) != 0)
                     {
@@ -400,7 +405,7 @@ namespace PokerBot2.GameSpace
         // Find the (win-rate, lose-rate) of (lowCard, highCard) against 1 opponent, on a 4-card board
         // Compute directly, as there are only around 47k iterations to check, while caching would need 
         // a massive dictionary to store the different (4-card board x 2 hole cards)
-        public const uint NUM_RIVER_CARD = 46;
+        public const uint NUM_RIVER_CARD = Game.DECK_SIZE - Game.TURN_BOARD_SIZE - Game.NUM_HOLE_CARDS; // 46
         public const uint TURN_DENOMINATOR = NUM_OPP_HANDS_PER_RIVER * NUM_RIVER_CARD;
         public static (double, double) GetWinLoseRateTurnHeadup(Span<int> board, int lowCard, int highCard)
         {
@@ -414,7 +419,7 @@ namespace PokerBot2.GameSpace
 
             Vector128<ulong> riverCardKeyMask;
             uint winCount = 0, loseCount = 0, winRiverCount, loseRiverCount;
-            for (int riverCard = 0; riverCard < 52; riverCard++)
+            for (int riverCard = 0; riverCard < Game.DECK_SIZE; riverCard++)
             {
                 if ((boardIndexMask & (1UL << riverCard)) != 0 || riverCard == lowCard || riverCard == highCard)
                 {
@@ -462,7 +467,7 @@ namespace PokerBot2.GameSpace
 
             ownHandRank = Game.EvalHandRank(boardKeyMask + holeKeyMask);
 
-            for (int lowAllCard = 0; lowAllCard < 51; lowAllCard++)
+            for (int lowAllCard = 0; lowAllCard < Game.DECK_SIZE - 1; lowAllCard++)
             {
                 if ((boardIndexMask & (1UL << lowAllCard)) != 0 || lowAllCard == lowCard || lowAllCard == highCard)
                 {
@@ -471,7 +476,7 @@ namespace PokerBot2.GameSpace
 
                 lowAllCardKeyMask = Game.HandKeyMask(lowAllCard);
 
-                for (int highAllCard = lowAllCard + 1; highAllCard < 52; highAllCard++)
+                for (int highAllCard = lowAllCard + 1; highAllCard < Game.DECK_SIZE; highAllCard++)
                 {
                     if ((boardIndexMask & (1UL << highAllCard)) != 0 || highAllCard == lowCard || highAllCard == highCard)
                     {
@@ -503,7 +508,7 @@ namespace PokerBot2.GameSpace
             (int, int, int)[] allHandValues,
             int[] handSeenPerCard)
         {
-            if (numCard == 5)
+            if (numCard == Game.RIVER_BOARD_SIZE)
             {
                 if (boardSuitMask == SuitMaskToUnsuitMask(boardSuitMask))
                 {
@@ -513,7 +518,7 @@ namespace PokerBot2.GameSpace
                 return;
             }
 
-            for (int nextCard=lastCard+1; nextCard < 52; nextCard++)
+            for (int nextCard=lastCard+1; nextCard < Game.DECK_SIZE; nextCard++)
             {
                 var nextCardKey = Game.HandKeyMask(nextCard);
                 var nextCardMask = Game.ToCardMask(nextCard);
@@ -534,12 +539,12 @@ namespace PokerBot2.GameSpace
 
         // Create a board index 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static int PerBoardHandKey(int lowCard, int highCard) => 51 * lowCard + highCard;
+        internal static int PerBoardHandKey(int lowCard, int highCard) => TWO_CARD_KEY_STRIDE * lowCard + highCard;
 
         // The cards of boardIndexMask (bit i set = card i on the board), for the debug log
         private static string BoardToString(ulong boardIndexMask)
         {
-            var cards = new List<string>(5);
+            var cards = new List<string>(Game.RIVER_BOARD_SIZE);
             for (ulong mask = boardIndexMask; mask != 0; mask &= mask - 1)
             {
                 cards.Add(Game.CardToString(BitOperations.TrailingZeroCount(mask)));
@@ -550,12 +555,12 @@ namespace PokerBot2.GameSpace
         internal static void BuildWinLoseRateHeadupPerBoard(ulong boardUnsuitMask, ulong boardIndexMask, Vector128<ulong> boardKeyMask, 
             (int, int, int)[] allHandValues, int[] handSeenPerCard, Dictionary<(ulong, ulong), (ushort, ushort)> winLoseRateByBoardByHand)
         {
-            Debug.Assert(BitOperations.PopCount(boardIndexMask) == 5, "Board needs to have exact 5 card");
+            Debug.Assert(BitOperations.PopCount(boardIndexMask) == Game.RIVER_BOARD_SIZE, "Board needs to have exact 5 card");
             Vector128<ulong> handKeyMask;
 
             int indexAllhand = 0;
             int curHandRank = 0; 
-            for (int lowCard=0; lowCard < 51; lowCard++)
+            for (int lowCard=0; lowCard < Game.DECK_SIZE - 1; lowCard++)
             {
                 if ((boardIndexMask & (1UL << lowCard)) != 0)
                 {
@@ -564,7 +569,7 @@ namespace PokerBot2.GameSpace
 
                 handKeyMask = boardKeyMask + Game.HandKeyMask(lowCard);
 
-                for (int highCard=lowCard+1; highCard < 52; highCard++)
+                for (int highCard=lowCard+1; highCard < Game.DECK_SIZE; highCard++)
                 {
                     if ((boardIndexMask & (1UL << highCard)) != 0)
                     {

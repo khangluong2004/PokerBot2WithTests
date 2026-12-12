@@ -24,12 +24,14 @@ namespace PokerBot2.GameSpace
         // Ranks, chosen when the table is built so that no two hands share a slot. Rows of 2,048 sums: the keys
         // above are tuned for that row size
         const int ROW_SHIFT = 11;
+        // Ways to pick the ranks of 7 cards (at most 4 of each): the keys of the perfect hash
+        const int NUM_RANK_MULTISETS = 49_205;
 
         // Each card (0-51): its key (rank key in bits 0-31, 1 in its suit's counter at bits 32 + 4 * suit) and its
         // Game.ToCardMask
-        internal static readonly Vector128<ulong>[] CardKeyMasks = new Vector128<ulong>[52];
+        internal static readonly Vector128<ulong>[] CardKeyMasks = new Vector128<ulong>[Game.DECK_SIZE];
         // Rank of a flush (or straight flush) by the 13-bit rank mask of the flush suit (5-7 bits set)
-        internal static readonly ushort[] Flush = new ushort[1 << 13];
+        internal static readonly ushort[] Flush = new ushort[1 << Game.NUM_RANKS];
         // RowOffsets[key >> ROW_SHIFT] + key is the slot in Ranks (the row's offset minus the row's start)
         internal static readonly int[] RowOffsets;
         internal static readonly ushort[] Ranks;
@@ -88,40 +90,40 @@ namespace PokerBot2.GameSpace
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static (int[] rowOffsets, ushort[] ranks) Build()
         {
-            for (int card = 0; card < 52; card++)
+            for (int card = 0; card < Game.DECK_SIZE; card++)
             {
-                ulong key = (uint)RANK_KEYS[Game.GetRank(card)] | (1UL << (32 + 4 * Game.GetSuit(card)));
+                ulong key = (uint)RANK_KEYS[Game.GetRank(card)] | (1UL << (Game.SUIT_COUNTER_START + Game.SUIT_COUNTER_BITS * Game.GetSuit(card)));
                 CardKeyMasks[card] = Vector128.Create(key, Game.ToCardMask(card));
             }
 
             // Every multiset of 7 ranks: its rank sum, and the EvalHandValue of a hand with those ranks and no flush
-            var keys = new List<int>(49205);
-            var values = new List<long>(49205);
-            Span<int> counts = stackalloc int[13];
-            AddRankMultisets(counts, 0, 7, keys, values);
+            var keys = new List<int>(NUM_RANK_MULTISETS);
+            var values = new List<long>(NUM_RANK_MULTISETS);
+            Span<int> counts = stackalloc int[Game.NUM_RANKS];
+            AddRankMultisets(counts, 0, Game.HAND_SIZE, keys, values);
 
             // Flushes: every suit mask with 5-7 ranks, as an all-spade hand
             var flushValues = new long[Flush.Length];
             for (int mask = 0; mask < Flush.Length; mask++)
             {
                 int numCards = BitOperations.PopCount((uint)mask);
-                flushValues[mask] = numCards >= 5 && numCards <= 7 ? Game.EvalHandValue((ulong)mask) : -1;
+                flushValues[mask] = numCards >= Game.BEST_HAND_SIZE && numCards <= Game.HAND_SIZE ? Game.EvalHandValue((ulong)mask) : -1;
             }
 
-            // Replace each EvalHandValue by (type << 12) | its position among the values of that type
+            // Replace each EvalHandValue by (type << HAND_RANK_TYPE_SHIFT) | its position among the values of that type
             // type = Game.WinHandType (eg: flush, straight, ...)
-            // << 12 to use the first 12 bits to store the offset (largest offset is 1,470 (for 1 pair))
+            // The low 12 bits store the offset (largest offset is 1,470 (for 1 pair))
             var distinct = values.Concat(flushValues.Where(v => v >= 0)).Distinct().Order().ToArray();
             var toRank = new Dictionary<long, ushort>(distinct.Length);
             for (int i = 0, typeStart = 0; i < distinct.Length; i++)
             {
-                long type = distinct[i] >> 32;
-                if (i > 0 && type != distinct[i - 1] >> 32)
+                long type = distinct[i] >> Game.EVAL_VALUE_TYPE_SHIFT;
+                if (i > 0 && type != distinct[i - 1] >> Game.EVAL_VALUE_TYPE_SHIFT)
                 {
                     typeStart = i;
                 }
-                Debug.Assert(i - typeStart < 1 << 12);
-                toRank[distinct[i]] = (ushort)((type << 12) | (long)(i - typeStart));
+                Debug.Assert(i - typeStart < 1 << Game.HAND_RANK_TYPE_SHIFT);
+                toRank[distinct[i]] = (ushort)((type << Game.HAND_RANK_TYPE_SHIFT) | (long)(i - typeStart));
             }
             for (int mask = 0; mask < Flush.Length; mask++)
             {
@@ -204,7 +206,7 @@ namespace PokerBot2.GameSpace
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private static void AddRankMultisets(Span<int> counts, int rank, int cardsLeft, List<int> keys, List<long> values)
         {
-            if (rank == 13)
+            if (rank == Game.NUM_RANKS)
             {
                 if (cardsLeft > 0)
                 {
@@ -217,19 +219,19 @@ namespace PokerBot2.GameSpace
                 // since this table deals with only non-flush hand.
                 int key = 0, numCard = 0;
                 ulong mask = 0;
-                for (int r = 0; r < 13; r++)
+                for (int r = 0; r < Game.NUM_RANKS; r++)
                 {
                     key += counts[r] * RANK_KEYS[r];
                     for (int c = 0; c < counts[r]; c++, numCard++)
                     {
-                        mask |= Game.ToCardMask(r * 4 + numCard % 4);
+                        mask |= Game.ToCardMask(r * Game.NUM_SUITS + numCard % Game.NUM_SUITS);
                     }
                 }
                 keys.Add(key);
                 values.Add(Game.EvalHandValue(mask));
                 return;
             }
-            for (int count = 0; count <= Math.Min(4, cardsLeft); count++)
+            for (int count = 0; count <= Math.Min(Game.NUM_SUITS, cardsLeft); count++)
             {
                 counts[rank] = count;
                 AddRankMultisets(counts, rank + 1, cardsLeft - count, keys, values);

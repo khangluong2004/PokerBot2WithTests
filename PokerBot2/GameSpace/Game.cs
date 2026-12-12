@@ -29,18 +29,53 @@ namespace PokerBot2.GameSpace
         public const int SMALL_BLIND = 10;
         public const int BIG_BLIND = 20;
         public const int STACK = 2500;
+        public const int MAX_PLAYERS = 9;
+
+        public const int NUM_RANKS = 13;
+        public const int NUM_SUITS = 4;
+        public const int DECK_SIZE = NUM_RANKS * NUM_SUITS;
+
+        // Cards on the board in each betting round
+        public const int PREFLOP_BOARD_SIZE = 0;
+        public const int FLOP_BOARD_SIZE = 3;
+        public const int TURN_BOARD_SIZE = 4;
+        public const int RIVER_BOARD_SIZE = 5;
+        public const int NUM_HOLE_CARDS = 2;
+        // Every card a player can use: the full board and their hole cards
+        public const int HAND_SIZE = RIVER_BOARD_SIZE + NUM_HOLE_CARDS;
+        // The cards that count at showdown (best 5 of 7), and so the cards needed for a flush
+        public const int BEST_HAND_SIZE = 5;
+
+        // Card = (rank << SUIT_BITS) + suit
+        const int SUIT_BITS = 2;
+        const int SUIT_MASK = NUM_SUITS - 1;
+        // Rank 0 is the 2, so ranks below the ten are the digit - 2
+        const int RANK_TEN = 8, RANK_JACK = 9, RANK_QUEEN = 10, RANK_KING = 11, RANK_ACE = 12;
+        const int SPADE = 0, CLUB = 1, DIAMOND = 2, HEART = 3;
+
+        // Hand mask: one 16-bit lane per suit (see ToCardMask), and a suit's ranks are the low 13 bits of its lane
+        const int SUIT_LANE_SHIFT = 4;
+        internal const int SUIT_LANE_BITS = 1 << SUIT_LANE_SHIFT;
+        internal const ulong SUIT_LANE_MASK = (1UL << SUIT_LANE_BITS) - 1;
+        const int RANK_MASK = (1 << NUM_RANKS) - 1;
+
+        // EvalHand's ordering value packs ranks into fields of 6 bits, highest first
+        const int RANK_FIELD_BITS = 6;
+        // Where the WinHandType starts in an EvalHandValue and in an EvalHandRank
+        internal const int EVAL_VALUE_TYPE_SHIFT = 32;
+        internal const int HAND_RANK_TYPE_SHIFT = 12;
 
         // Card = 0 - 51, following the rank-suit order [2♠, 2♣, 2♦, 2♥, 3♠, ...]
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int GetRank(int card)
         {
-            return card >> 2;
+            return card >> SUIT_BITS;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int GetSuit(int card)
         {
-            return (card & 0b11);
+            return (card & SUIT_MASK);
         }
 
         public static string CardToString(int card)
@@ -48,12 +83,12 @@ namespace PokerBot2.GameSpace
             int rank = GetRank(card);
             int suit = GetSuit(card);
             string display = "";
-            if (rank <= 7)
+            if (rank < RANK_TEN)
             {
                 // Rank 0 is the 2
                 display = "" + (char) ('2' + rank);
             }
-            else if (rank == 8)
+            else if (rank == RANK_TEN)
             {
                 display = "10";
             }
@@ -61,19 +96,19 @@ namespace PokerBot2.GameSpace
             {
                 switch (rank)
                 {
-                    case 9: display = "J"; break;
-                    case 10: display = "Q"; break;
-                    case 11: display = "K"; break;
-                    case 12: display = "A"; break;
+                    case RANK_JACK: display = "J"; break;
+                    case RANK_QUEEN: display = "Q"; break;
+                    case RANK_KING: display = "K"; break;
+                    case RANK_ACE: display = "A"; break;
                 }
             }
 
             switch (suit)
             {
-                case 0: display += '♠'; break;
-                case 1: display += '♣'; break;
-                case 2: display += '♦'; break;
-                case 3: display += '♥'; break;
+                case SPADE: display += '♠'; break;
+                case CLUB: display += '♣'; break;
+                case DIAMOND: display += '♦'; break;
+                case HEART: display += '♥'; break;
             }
             return display;
         }
@@ -85,11 +120,11 @@ namespace PokerBot2.GameSpace
             int index = 0;
             switch (card[index])
             {
-                case 'J': rank = 9; break;
-                case 'Q': rank = 10; break;
-                case 'K': rank = 11; break;
-                case 'A': rank = 12; break;
-                case '1': rank = 8; index++; break; // "10"
+                case 'J': rank = RANK_JACK; break;
+                case 'Q': rank = RANK_QUEEN; break;
+                case 'K': rank = RANK_KING; break;
+                case 'A': rank = RANK_ACE; break;
+                case '1': rank = RANK_TEN; index++; break; // "10"
                 default: rank = card[index] - '2'; break;
             }
 
@@ -97,16 +132,16 @@ namespace PokerBot2.GameSpace
 
             var suit = card[index] switch
             {
-                '♠' => 0,
-                '♣' => 1,
-                '♦' => 2,
-                '♥' => 3,
+                '♠' => SPADE,
+                '♣' => CLUB,
+                '♦' => DIAMOND,
+                '♥' => HEART,
                 _ => throw new Exception("Invalid suit"),
             };
-            return (rank * 4 + suit);
+            return (rank * NUM_SUITS + suit);
         }
 
-        private readonly int[] Deck = [.. Enumerable.Range(0, 52)];
+        private readonly int[] Deck = [.. Enumerable.Range(0, DECK_SIZE)];
         private int CurDealtCard = 0;
         private readonly int NumPlayer;
         private readonly Random Rng;
@@ -132,7 +167,7 @@ namespace PokerBot2.GameSpace
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int DealCard()
         {
-            int pick = Rng.Next(CurDealtCard, 52);
+            int pick = Rng.Next(CurDealtCard, DECK_SIZE);
             int card = Deck[pick];
             Deck[pick] = Deck[CurDealtCard];
             Deck[CurDealtCard++] = card;
@@ -147,17 +182,17 @@ namespace PokerBot2.GameSpace
         // Note: input is NOT modified (no sorting needed)
         public static (int orderingValue, WinHandType winHand) EvalHand(Span<int> cards, int numFiller)
         {
-            Debug.Assert(cards.Length == 7);
+            Debug.Assert(cards.Length == HAND_SIZE);
             return EvalHand(ToHandMask(cards));
         }
 
         // Hand mask: 16 bits per suit (suit * 16 + rank), so the 4 suits are 4 lanes of one ulong.
-        // (card & 0b11) << 4 = suit * 16 picks the lane, card >> 2 = rank picks the bit inside the lane.
+        // (card & SUIT_MASK) << 4 = suit * 16 picks the lane, card >> SUIT_BITS = rank picks the bit inside the lane.
         // Eg: K♦ = rank 11, suit 2 -> bit 2 * 16 + 11 = 43. Bits 13-15 of each lane stay 0.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ulong ToCardMask(int card)
         {
-            return 1UL << (((card & 0b11) << 4) + (card >> 2));
+            return 1UL << (((card & SUIT_MASK) << SUIT_LANE_SHIFT) + (card >> SUIT_BITS));
         }
 
         // Filler cards (negative) are skipped
@@ -200,7 +235,7 @@ namespace PokerBot2.GameSpace
             {
                 int top = TopRank(ranks);
                 // Append a 6-bit field: same as summing top_i << (6 * (n - 1 - i)), also when top = -1
-                packed = (packed << 6) + top;
+                packed = (packed << RANK_FIELD_BITS) + top;
                 // Clear the rank just taken, so the next TopRank finds the next highest.
                 // When empty (top = -1), C# masks the shift count to 31, but ranks is 0 so it stays 0
                 ranks &= ~(1u << top);
@@ -214,7 +249,7 @@ namespace PokerBot2.GameSpace
         {
             // Shift every rank up by 1 and copy the ace (bit 12) into bit 0, so the ace is also below the 2:
             // bit 0 = ace low, bit (rank + 1) = rank
-            uint m = (ranks << 1) | ((ranks >> 12) & 1);
+            uint m = (ranks << 1) | ((ranks >> RANK_ACE) & 1);
             // Bit j of s is set only when bits j, j+1, j+2, j+3, j+4 of m are all set: 5 ranks in a row
             uint s = m & (m >> 1) & (m >> 2) & (m >> 3) & (m >> 4);
             // The highest j is the best straight. Its top card is at shifted bit j + 4, so rank j + 3.
@@ -225,10 +260,10 @@ namespace PokerBot2.GameSpace
         public static (int orderingValue, WinHandType winHand) EvalHand(ulong handMask)
         {
             // One 13-bit rank mask per suit: shift the suit's 16-bit lane down and keep its 13 rank bits
-            uint spade = (uint)handMask & 0x1FFF;
-            uint club = (uint)(handMask >> 16) & 0x1FFF;
-            uint diamond = (uint)(handMask >> 32) & 0x1FFF;
-            uint heart = (uint)(handMask >> 48) & 0x1FFF;
+            uint spade = (uint)handMask & RANK_MASK;
+            uint club = (uint)(handMask >> (CLUB * SUIT_LANE_BITS)) & RANK_MASK;
+            uint diamond = (uint)(handMask >> (DIAMOND * SUIT_LANE_BITS)) & RANK_MASK;
+            uint heart = (uint)(handMask >> (HEART * SUIT_LANE_BITS)) & RANK_MASK;
 
             // Rank counts from the 4 suit masks, for all 13 ranks at once. A rank has k cards when k suit masks
             // have its bit, so each mask below is "the ranks held in at least k suits":
@@ -247,10 +282,10 @@ namespace PokerBot2.GameSpace
 
             // Flush: popcount of a suit mask = number of cards of that suit (at most 1 suit can have 5+ out of 7)
             uint flush = 0;
-            if (BitOperations.PopCount(spade) >= 5) flush = spade;
-            else if (BitOperations.PopCount(club) >= 5) flush = club;
-            else if (BitOperations.PopCount(diamond) >= 5) flush = diamond;
-            else if (BitOperations.PopCount(heart) >= 5) flush = heart;
+            if (BitOperations.PopCount(spade) >= BEST_HAND_SIZE) flush = spade;
+            else if (BitOperations.PopCount(club) >= BEST_HAND_SIZE) flush = club;
+            else if (BitOperations.PopCount(diamond) >= BEST_HAND_SIZE) flush = diamond;
+            else if (BitOperations.PopCount(heart) >= BEST_HAND_SIZE) flush = heart;
 
             if (flush != 0)
             {
@@ -265,7 +300,7 @@ namespace PokerBot2.GameSpace
             {
                 int quad = TopRank(four);
                 // Kicker: the highest of the other ranks (clear the quad's bit)
-                return ((quad << 6) + TopRank(ranks & ~(1u << quad)), WinHandType.QUAD);
+                return ((quad << RANK_FIELD_BITS) + TopRank(ranks & ~(1u << quad)), WinHandType.QUAD);
             }
 
             if (three != 0)
@@ -275,13 +310,13 @@ namespace PokerBot2.GameSpace
                 uint pairs = two & ~(1u << trip);
                 if (pairs != 0)
                 {
-                    return ((trip << 6) + TopRank(pairs), WinHandType.FULL_HOUSE);
+                    return ((trip << RANK_FIELD_BITS) + TopRank(pairs), WinHandType.FULL_HOUSE);
                 }
             }
 
             if (flush != 0)
             {
-                return (TopRanks(flush, 5), WinHandType.FLUSH);
+                return (TopRanks(flush, BEST_HAND_SIZE), WinHandType.FLUSH);
             }
 
             int straight = StraightTop(ranks);
@@ -293,7 +328,7 @@ namespace PokerBot2.GameSpace
             if (three != 0)
             {
                 int trip = TopRank(three);
-                return ((trip << 12) + TopRanks(ranks & ~(1u << trip), 2), WinHandType.THREE_OF_A_KIND);
+                return ((trip << (2 * RANK_FIELD_BITS)) + TopRanks(ranks & ~(1u << trip), 2), WinHandType.THREE_OF_A_KIND);
             }
 
             if (two != 0)
@@ -304,13 +339,13 @@ namespace PokerBot2.GameSpace
                 {
                     int lowPair = TopRank(otherPairs);
                     // Kicker: the highest rank after clearing both pairs' bits. It can come from a third pair
-                    return ((highPair << 12) + (lowPair << 6) + TopRank(ranks & ~((1u << highPair) | (1u << lowPair))),
+                    return ((highPair << (2 * RANK_FIELD_BITS)) + (lowPair << RANK_FIELD_BITS) + TopRank(ranks & ~((1u << highPair) | (1u << lowPair))),
                         WinHandType.TWO_PAIR);
                 }
-                return ((highPair << 18) + TopRanks(ranks & ~(1u << highPair), 3), WinHandType.PAIR);
+                return ((highPair << (3 * RANK_FIELD_BITS)) + TopRanks(ranks & ~(1u << highPair), 3), WinHandType.PAIR);
             }
 
-            return (TopRanks(ranks, 5), WinHandType.HIGH_CARD);
+            return (TopRanks(ranks, BEST_HAND_SIZE), WinHandType.HIGH_CARD);
         }
 
         // Evaluate many hands at once: values[i] = EvalHandValue(handMasks[i]).
@@ -359,7 +394,7 @@ namespace PokerBot2.GameSpace
             for (int i = 0; i < n; i++)
             {
                 var top = TopRank512(ranks);
-                packed = (packed << 6) + top;
+                packed = (packed << RANK_FIELD_BITS) + top;
                 ranks = ClearRank512(ranks, top);
             }
             return packed;
@@ -369,7 +404,7 @@ namespace PokerBot2.GameSpace
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static Vector512<long> StraightTop512(Vector512<ulong> ranks)
         {
-            var m = (ranks << 1) | ((ranks >> 12) & Vector512<ulong>.One);
+            var m = (ranks << 1) | ((ranks >> RANK_ACE) & Vector512<ulong>.One);
             var s = m & (m >> 1) & (m >> 2) & (m >> 3) & (m >> 4);
             return Vector512.ConditionalSelect(Vector512.Equals(s, Vector512<ulong>.Zero).AsInt64(),
                 Vector512.Create(-1L), TopRank512(s) + Vector512.Create(3L));
@@ -386,11 +421,11 @@ namespace PokerBot2.GameSpace
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static Vector512<long> EvalHandValues512(Vector512<ulong> hand)
         {
-            var rankBits = Vector512.Create(0x1FFFUL); // Each suit uses 13 bits in the 16-bit lane to store rank
+            var rankBits = Vector512.Create((ulong)RANK_MASK); // Each suit uses 13 bits in the 16-bit lane to store rank
             var spade = hand & rankBits;
-            var club = (hand >> 16) & rankBits;
-            var diamond = (hand >> 32) & rankBits;
-            var heart = (hand >> 48) & rankBits;
+            var club = (hand >> (CLUB * SUIT_LANE_BITS)) & rankBits;
+            var diamond = (hand >> (DIAMOND * SUIT_LANE_BITS)) & rankBits;
+            var heart = (hand >> (HEART * SUIT_LANE_BITS)) & rankBits;
 
             var sc = spade & club;
             var dh = diamond & heart;
@@ -419,11 +454,12 @@ namespace PokerBot2.GameSpace
             // original 1 borrows it back, leaving 0xFFFF in the flush lane and 0 above. For hearts (the top lane) the
             // shifted 1 falls off bit 63 and the borrow wraps around mod 2^64, which gives the same 0xFFFF << 48.
             // Then keep only the flush suit's lane of the hand
-            var flushBits = hand & ((isFlushSuit << 16) - isFlushSuit);
+            var flushBits = hand & ((isFlushSuit << SUIT_LANE_BITS) - isFlushSuit);
             // Fold the 4 lanes into the low 13 bits: only the flush lane is non-zero, so this is its rank mask.
             // The shorter shifts leave copies in the lanes between (TopRanks512 would read them as ranks 16 and up),
             // so keep only the low lane
-            var flush = (flushBits | (flushBits >> 16) | (flushBits >> 32) | (flushBits >> 48)) & rankBits;
+            var flush = (flushBits | (flushBits >> (CLUB * SUIT_LANE_BITS)) | (flushBits >> (DIAMOND * SUIT_LANE_BITS))
+                | (flushBits >> (HEART * SUIT_LANE_BITS))) & rankBits;
 
             var quad = TopRank512(four);
             var trip = TopRank512(three);
@@ -437,26 +473,26 @@ namespace PokerBot2.GameSpace
             // Compute every hand type for every lane, then pick per lane with ConditionalSelect(mask, a, b), which
             // takes a in the lanes where mask is all ones and b elsewhere. Going from the lowest to the highest hand
             // type, a better hand overrides. The hand type goes in bits 32+, like ToEvalValue
-            var result = TopRanks512(ranks, 5) + Vector512.Create((long)WinHandType.HIGH_CARD << 32);
+            var result = TopRanks512(ranks, BEST_HAND_SIZE) + Vector512.Create((long)WinHandType.HIGH_CARD << EVAL_VALUE_TYPE_SHIFT);
             result = Vector512.ConditionalSelect(NonZero512(two),
-                (highPair << 18) + TopRanks512(ClearRank512(ranks, highPair), 3)
-                    + Vector512.Create((long)WinHandType.PAIR << 32), result);
+                (highPair << (3 * RANK_FIELD_BITS)) + TopRanks512(ClearRank512(ranks, highPair), 3)
+                    + Vector512.Create((long)WinHandType.PAIR << EVAL_VALUE_TYPE_SHIFT), result);
             result = Vector512.ConditionalSelect(NonZero512(otherPairs),
-                (highPair << 12) + (lowPair << 6) + TopRank512(ClearRank512(ClearRank512(ranks, highPair), lowPair))
-                    + Vector512.Create((long)WinHandType.TWO_PAIR << 32), result);
+                (highPair << (2 * RANK_FIELD_BITS)) + (lowPair << RANK_FIELD_BITS) + TopRank512(ClearRank512(ClearRank512(ranks, highPair), lowPair))
+                    + Vector512.Create((long)WinHandType.TWO_PAIR << EVAL_VALUE_TYPE_SHIFT), result);
             result = Vector512.ConditionalSelect(NonZero512(three),
-                (trip << 12) + TopRanks512(ClearRank512(ranks, trip), 2)
-                    + Vector512.Create((long)WinHandType.THREE_OF_A_KIND << 32), result);
+                (trip << (2 * RANK_FIELD_BITS)) + TopRanks512(ClearRank512(ranks, trip), 2)
+                    + Vector512.Create((long)WinHandType.THREE_OF_A_KIND << EVAL_VALUE_TYPE_SHIFT), result);
             result = Vector512.ConditionalSelect(Vector512.GreaterThanOrEqual(straight, Vector512<long>.Zero),
-                straight + Vector512.Create((long)WinHandType.STRAIGHT << 32), result);
+                straight + Vector512.Create((long)WinHandType.STRAIGHT << EVAL_VALUE_TYPE_SHIFT), result);
             result = Vector512.ConditionalSelect(NonZero512(flush),
-                TopRanks512(flush, 5) + Vector512.Create((long)WinHandType.FLUSH << 32), result);
+                TopRanks512(flush, BEST_HAND_SIZE) + Vector512.Create((long)WinHandType.FLUSH << EVAL_VALUE_TYPE_SHIFT), result);
             result = Vector512.ConditionalSelect(NonZero512(three) & NonZero512(fullHousePairs),
-                (trip << 6) + TopRank512(fullHousePairs) + Vector512.Create((long)WinHandType.FULL_HOUSE << 32), result);
+                (trip << RANK_FIELD_BITS) + TopRank512(fullHousePairs) + Vector512.Create((long)WinHandType.FULL_HOUSE << EVAL_VALUE_TYPE_SHIFT), result);
             result = Vector512.ConditionalSelect(NonZero512(four),
-                (quad << 6) + TopRank512(ClearRank512(ranks, quad)) + Vector512.Create((long)WinHandType.QUAD << 32), result);
+                (quad << RANK_FIELD_BITS) + TopRank512(ClearRank512(ranks, quad)) + Vector512.Create((long)WinHandType.QUAD << EVAL_VALUE_TYPE_SHIFT), result);
             result = Vector512.ConditionalSelect(Vector512.GreaterThanOrEqual(straightFlush, Vector512<long>.Zero),
-                straightFlush + Vector512.Create((long)WinHandType.STRAIGHT_FLUSH << 32), result);
+                straightFlush + Vector512.Create((long)WinHandType.STRAIGHT_FLUSH << EVAL_VALUE_TYPE_SHIFT), result);
             return result;
         }
 
@@ -466,7 +502,7 @@ namespace PokerBot2.GameSpace
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static long ToEvalValue((int, WinHandType) evalHandReturn)
         {
-            return (((long)evalHandReturn.Item2) << 32) + evalHandReturn.Item1;
+            return (((long)evalHandReturn.Item2) << EVAL_VALUE_TYPE_SHIFT) + evalHandReturn.Item1;
         }
 
         // Table-based evaluator for exactly 7 cards (EvalHandRank). It returns a single int hand rank: higher is
@@ -490,9 +526,13 @@ namespace PokerBot2.GameSpace
         // A flush is looked up by the flush suit's 13-bit rank mask, any other hand by its rank sum through a
         // perfect hash. Because keys add up, the board's vector is computed once at a showdown, and each player
         // only adds their 2 hole cards.
-        const ulong EMPTY_HAND_KEY = 0x3333UL << 32;
-        // Bit 3 of each suit counter
-        const ulong FLUSH_CHECK = 0x8888UL << 32;
+        // The counter of a suit is the SUIT_COUNTER_BITS bits from SUIT_COUNTER_START + suit * SUIT_COUNTER_BITS
+        internal const int SUIT_COUNTER_START = 32;
+        internal const int SUIT_COUNTER_BITS = 4;
+        const ulong EMPTY_HAND_KEY = 0x3333UL << SUIT_COUNTER_START;
+        // Bit 3 of each suit counter, and where the first one is
+        const ulong FLUSH_CHECK = 0x8888UL << SUIT_COUNTER_START;
+        const int FIRST_FLUSH_BIT = SUIT_COUNTER_START + 3;
 
         // Builds EvalHandRank's tables now (about 0.6 s on the first run, 1 ms on later ones, see RankTables) instead
         // of on first use, so that the build doesn't land in the first hand of training or in a timed loop. Does
@@ -536,15 +576,15 @@ namespace PokerBot2.GameSpace
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int EvalHandRank(Vector128<ulong> keyMask)
         {
-            Debug.Assert(BitOperations.PopCount(keyMask.GetElement(1)) == 7 && (keyMask.ToScalar() & 0xFFFF_FFFFUL) <= RankTables.MAX_RANK_KEY);
+            Debug.Assert(BitOperations.PopCount(keyMask.GetElement(1)) == HAND_SIZE && (keyMask.ToScalar() & 0xFFFF_FFFFUL) <= RankTables.MAX_RANK_KEY);
             ulong handKey = keyMask.ToScalar();
             ulong flushSuit = handKey & FLUSH_CHECK;
             if (flushSuit != 0)
             {
                 // At most 1 suit has 5+ of 7 cards. Its flag is bit 32 + 4 * suit + 3, so the shift to its 16-bit lane
-                // in the mask is 16 * suit = (tzcnt - 35) * 4. Only a flush needs the mask, so it's only moved out of
+                // in the mask is 16 * suit = (tzcnt - FIRST_FLUSH_BIT) * 4. Only a flush needs the mask, so it's only moved out of
                 // the vector here
-                return RankTables.Flush[(keyMask.GetElement(1) >> ((BitOperations.TrailingZeroCount(flushSuit) - 35) << 2)) & 0x1FFF];
+                return RankTables.Flush[(keyMask.GetElement(1) >> ((BitOperations.TrailingZeroCount(flushSuit) - FIRST_FLUSH_BIT) << 2)) & RANK_MASK];
             }
             return RankTables.Lookup((uint)handKey);
         }
@@ -553,7 +593,7 @@ namespace PokerBot2.GameSpace
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static WinHandType HandRankType(int handRank)
         {
-            return (WinHandType)(handRank >> 12);
+            return (WinHandType)(handRank >> HAND_RANK_TYPE_SHIFT);
         }
     }
 }

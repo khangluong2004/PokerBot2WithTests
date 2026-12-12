@@ -8,6 +8,10 @@ namespace PokerBot2.Agents
 {
     public class HumanPlayer : IAgent
     {
+        // What to type to fold or go all-in; anything else is the chips put in
+        private const int FOLD_INPUT = -1;
+        private const int ALL_IN_INPUT = -2;
+
         private int playerPosition;
         private double stack;
         private int lowCard;
@@ -49,15 +53,14 @@ namespace PokerBot2.Agents
             double bet = -1;
             while (!validResponse)
             {
-                Console.Write($"Player[{playerId}][{Game.CardToString(lowCard)}, {Game.CardToString(highCard)}] stack={stack} pot={pot}: call={toCall}, minRaise={minRaise}, allIn=-2, fold=-1: ");
+                Console.Write($"Player[{playerId}][{Game.CardToString(lowCard)}, {Game.CardToString(highCard)}] stack={stack} pot={pot}: call={toCall}, minRaise={minRaise}, allIn={ALL_IN_INPUT}, fold={FOLD_INPUT}: ");
                 validResponse = double.TryParse(Console.ReadLine(), out bet);
             }
 
-            // -1 = fold, -2 = all-in, otherwise the chips put in
-            if (bet == -1)
+            if (bet == FOLD_INPUT)
             {
                 bet = Game.FOLD_VALUE;
-            } else if (bet == -2 || bet == stack)
+            } else if (bet == ALL_IN_INPUT || bet == stack)
             {
                 // Betting the whole stack must be declared as all-in
                 bet = Game.ALL_IN_VALUE;

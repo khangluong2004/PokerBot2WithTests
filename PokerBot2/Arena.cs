@@ -15,7 +15,12 @@ namespace PokerBot2
         const double CHIP_EPSILON = 1e-9;
         // Per-seat chip buffers are padded to 2 x Vector512<double>, so vector code can load them whole.
         // Lanes past numPlayer stay 0 in totalBet and handBet. Nothing uses what the vector code computes in them
-        const int SEAT_LANES = 16;
+        const int VECTOR_LANES = 8; // Vector512<double>.Count
+        const int SEAT_LANES = 2 * VECTOR_LANES;
+        // What RoundBet returns as the winner while more than one player is still in
+        const int NO_WINNER = -1;
+        // The first player dealt in is 3 seats after the dealer: the one after the blinds, with 3 or more players
+        const int UNDER_THE_GUN_OFFSET = 3;
 
         // Game structure: 10 small blind, 20 big blind, 2500 stack per player, up to 9 players
         readonly int numPlayer;
@@ -34,8 +39,16 @@ namespace PokerBot2
         //   for each player: first 4 bits for playerId, the rest for their PnL (integer part, signed, decode with >> 4)
         // Concrete List (not IList) so Add is not an interface call; capacity is kept across hands
         readonly List<int> history = new(256);
-        public const int FOLD_BIT = 20;
-        public const int ALL_IN_BIT = 21;
+        // Where the parts of a history entry are. A bet action from bit 0: player id, 1 unused bit, total bet, flags
+        public const int PLAYER_ID_BITS = 4;
+        public const int PLAYER_ID_MASK = (1 << PLAYER_ID_BITS) - 1;
+        public const int BET_SHIFT = PLAYER_ID_BITS + 1;
+        public const int BET_BITS = 15;
+        public const int BET_MASK = (1 << BET_BITS) - 1;
+        public const int FOLD_BIT = BET_SHIFT + BET_BITS; // 20
+        public const int ALL_IN_BIT = FOLD_BIT + 1; // 21
+        // Bits per card in the showdown's board entry
+        public const int CARD_BITS = 6;
         readonly Game game;
 #if DEBUG
         // Each seat's stack when the current hand started, for DebugOnlyLogPnL. Set by RoundPlay, so it stays 0 when a
@@ -46,7 +59,7 @@ namespace PokerBot2
         // seed: fixed seed for reproducible games, null = random seed
         public Arena(int numPlayer, IList<IAgent> agents, int? seed = null)
         {
-            Debug.Assert(numPlayer <= 9);
+            Debug.Assert(numPlayer <= Game.MAX_PLAYERS);
             Debug.Assert(agents.Count == numPlayer, "One agent per seat");
             this.numPlayer = numPlayer;
             game = new Game(numPlayer, seed);
@@ -110,7 +123,7 @@ namespace PokerBot2
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int EncodeHistoryBetState(int playerId, double bet, int isFold, int isAllIn)
         {
-            return (playerId) + (((int) bet) << 5) + (isFold << 20) + (isAllIn << 21);
+            return (playerId) + (((int) bet) << BET_SHIFT) + (isFold << FOLD_BIT) + (isAllIn << ALL_IN_BIT);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -122,13 +135,14 @@ namespace PokerBot2
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int EncodeHistoryShowdownBoard(Span<int> board)
         {
-            return board[0] + (board[1] << 6) + (board[2] << 12) + (board[3] << 18) + (board[4] << 24);
+            return board[0] + (board[1] << CARD_BITS) + (board[2] << (2 * CARD_BITS)) + (board[3] << (3 * CARD_BITS))
+                + (board[4] << (4 * CARD_BITS));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int EncodeHistoryShowdownPnL(int playerId, double pnl)
         {
-            return playerId + (((int) pnl) << 4);
+            return playerId + (((int) pnl) << PLAYER_ID_BITS);
         }
 
         // The player's total bet so far in the current betting round, decoded from the history (integer part, 0 if they
@@ -139,9 +153,9 @@ namespace PokerBot2
         {
             for (int i = history.Count - 1; i >= 0 && history[i] != DEALER_HISTORY_STATE; i--)
             {
-                if ((history[i] & 0b1111) == playerId)
+                if ((history[i] & PLAYER_ID_MASK) == playerId)
                 {
-                    return (history[i] >> 5) & 0b111_1111_1111_1111;
+                    return (history[i] >> BET_SHIFT) & BET_MASK;
                 }
             }
             return 0;
@@ -165,7 +179,7 @@ namespace PokerBot2
             var maxBet = startBet;
             double bet, toCall;
 
-            int winner = -1;
+            int winner = NO_WINNER;
             var preAllInMaxBet = maxBet;
             Span<int> dealtBoard = board[..numCard];
 
@@ -286,7 +300,7 @@ namespace PokerBot2
                 ref double hand = ref MemoryMarshal.GetReference(handBet);
                 ref double round = ref MemoryMarshal.GetReference(totalBet);
                 (Vector512.LoadUnsafe(ref hand) + Vector512.LoadUnsafe(ref round)).StoreUnsafe(ref hand);
-                (Vector512.LoadUnsafe(ref hand, 8) + Vector512.LoadUnsafe(ref round, 8)).StoreUnsafe(ref hand, 8);
+                (Vector512.LoadUnsafe(ref hand, VECTOR_LANES) + Vector512.LoadUnsafe(ref round, VECTOR_LANES)).StoreUnsafe(ref hand, VECTOR_LANES);
             }
             else
             {
@@ -319,7 +333,7 @@ namespace PokerBot2
                 Debug.Assert(handBet.Length >= SEAT_LANES && entitledPot.Length >= SEAT_LANES);
                 ref double bets = ref MemoryMarshal.GetReference(handBet);
                 var betLo = Vector512.LoadUnsafe(ref bets);
-                var betHi = Vector512.LoadUnsafe(ref bets, 8);
+                var betHi = Vector512.LoadUnsafe(ref bets, VECTOR_LANES);
                 var entitledLo = Vector512<double>.Zero;
                 var entitledHi = Vector512<double>.Zero;
                 for (int j = 0; j < numPlayer; j++)
@@ -331,7 +345,7 @@ namespace PokerBot2
                 }
                 ref double dst = ref MemoryMarshal.GetReference(entitledPot);
                 entitledLo.StoreUnsafe(ref dst);
-                entitledHi.StoreUnsafe(ref dst, 8);
+                entitledHi.StoreUnsafe(ref dst, VECTOR_LANES);
                 return;
             }
 
@@ -509,7 +523,7 @@ namespace PokerBot2
 
             // Deal card
             Logger.DebugOnlyConsoleLog("Dealing card");
-            for (int i = 0, seat = (dealer + 3) % numPlayer; i < numPlayer; i++, seat = NextSeat(seat)) {
+            for (int i = 0, seat = (dealer + UNDER_THE_GUN_OFFSET) % numPlayer; i < numPlayer; i++, seat = NextSeat(seat)) {
                 agents[seat].ReceiveDealCard(game.DealCard(), game.DealCard());
             }
 
@@ -537,9 +551,9 @@ namespace PokerBot2
             int smallBlindAllIn = smallBlindAmount == smallBlindStack ? 1 : 0;
             int bigBlindAllIn = bigBlindAmount == bigBlindStack ? 1 : 0;
 
-            Span<int> board = stackalloc int[5];
+            Span<int> board = stackalloc int[Game.RIVER_BOARD_SIZE];
             double pot = smallBlindAmount + bigBlindAmount;
-            int isFinished = -1;
+            int isFinished = NO_WINNER;
 
             // PRE-FLOP
             // Blinds: agents manage their own stack, so the blinds are charged as negative return
@@ -565,9 +579,9 @@ namespace PokerBot2
 
             // Bet
             (pot, activePlayers, numAllIn, isFinished) = RoundBet(isFold, isAllIn, totalBet, handBet, board,
-                0, pot, activePlayers, numAllIn, bigBlindAmount, NextSeat(bigBlind), bigBlindAmount - smallBlindAmount);
+                Game.PREFLOP_BOARD_SIZE, pot, activePlayers, numAllIn, bigBlindAmount, NextSeat(bigBlind), bigBlindAmount - smallBlindAmount);
 
-            if (isFinished != -1) {
+            if (isFinished != NO_WINNER) {
                 HandleEarlyFinish(isFinished, pot);
                 return;
             }
@@ -584,9 +598,9 @@ namespace PokerBot2
             // Bet
             totalBet.Clear();
             (pot, activePlayers, numAllIn, isFinished) = RoundBet(isFold, isAllIn, totalBet, handBet, board,
-                3, pot, activePlayers, numAllIn, 0, NextSeat(dealer), Game.BIG_BLIND);
+                Game.FLOP_BOARD_SIZE, pot, activePlayers, numAllIn, 0, NextSeat(dealer), Game.BIG_BLIND);
 
-            if (isFinished != -1)
+            if (isFinished != NO_WINNER)
             {
                 HandleEarlyFinish(isFinished, pot);
                 return;
@@ -602,9 +616,9 @@ namespace PokerBot2
             // Bet
             totalBet.Clear();
             (pot, activePlayers, numAllIn, isFinished) = RoundBet(isFold, isAllIn, totalBet, handBet, board,
-                4, pot, activePlayers, numAllIn, 0, NextSeat(dealer), Game.BIG_BLIND);
+                Game.TURN_BOARD_SIZE, pot, activePlayers, numAllIn, 0, NextSeat(dealer), Game.BIG_BLIND);
 
-            if (isFinished != -1)
+            if (isFinished != NO_WINNER)
             {
                 HandleEarlyFinish(isFinished, pot);
                 return;
@@ -622,9 +636,9 @@ namespace PokerBot2
             // Bet
             totalBet.Clear();
             (pot, activePlayers, numAllIn, isFinished) = RoundBet(isFold, isAllIn, totalBet, handBet, board,
-                5, pot, activePlayers, numAllIn, 0, NextSeat(dealer), Game.BIG_BLIND);
+                Game.RIVER_BOARD_SIZE, pot, activePlayers, numAllIn, 0, NextSeat(dealer), Game.BIG_BLIND);
 
-            if (isFinished != -1)
+            if (isFinished != NO_WINNER)
             {
                 HandleEarlyFinish(isFinished, pot);
                 return;
