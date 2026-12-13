@@ -1,7 +1,5 @@
 ﻿using MathNet.Numerics;
-using MathNet.Numerics.Distributions;
 using PokerBot2.GameSpace;
-using System.Diagnostics;
 
 namespace PokerBot2.Agents
 {

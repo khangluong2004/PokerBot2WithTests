@@ -57,6 +57,7 @@ double Play(IList<int> history, Span<int> board, double toCall, double minRaise,
 - `GetDealCard()` returns the hole cards from `ReceiveDealCard`. `GetId()` must be unique per player and fit in 4 bits (`0..15`, and not `11`, see the history encoding). The arena reads the ids when it's created and again at the start of every hand.
 - `WitnessShowdown(board, shownHands)` is called on every agent at a showdown, before the pot is paid, including agents that folded. `board` is all 5 cards: an agent that folded, or stopped being asked to act because of all-ins, hasn't seen them all through `Play`. `shownHands` holds `(playerId, card1, card2)` for each player still in the hand, in seat order. As at a real table, folded hands stay hidden, and a hand won because everyone else folded shows nothing. The spans only live for the call, so copy what you want to keep.
 - The arena copies the agent list when it's created. To change who sits at the table, create a new `Arena`.
+- **`Arena.GetPnL()`** gives each seat's total PnL over every hand the arena has played, in the order the agents were passed in: what the arena paid the seat minus what it bet. The arena counts it from the chips it moved, not from `GetStack`, so an agent that keeps its stack wrong can't change it. The span shows the live totals: copy it (`ToArray()`) to keep a snapshot.
 
 ### Assumptions (checked by `Debug.Assert` only)
 
@@ -729,17 +730,17 @@ dotnet run -c Release --project PokerBot2
 dotnet publish PokerBot2 -c Release -r win-x64      # Native AOT
 ```
 
-**Debug log.** Besides every action, a Debug build logs each player's pot winning and actual PnL at the end of each hand:
+**Debug log.** Besides every action, a Debug build logs each player's pot winning, stack and PnL at the end of each hand, and their total PnL so far (`Arena.GetPnL()`):
 
 ```
 Finished early: winner 2: win 30
-Player 1: Pot winning 0: Stack 2500 -> 2490: PnL -10
-Player 2: Pot winning 30: Stack 2500 -> 2510: PnL 10
+Player 1: Pot winning 0: Stack 2490: PnL -10: Total PnL -10
+Player 2: Pot winning 30: Stack 2510: PnL 10: Total PnL 10
 ```
 
-The pot winning is what the player got from the pot, which includes their own bets coming back. The PnL is the stack after the hand minus the stack before it, both read from the agent (`GetStack`), so a wrong number here can also mean the agent keeps its stack wrong.
+The pot winning is what the player got from the pot, which includes their own bets coming back. The PnL is the arena's count: the pot winning minus what the player bet in the hand. The stack is what the agent reports (`GetStack`) after the hand. An agent that starts every hand from 2,500 should show 2,500 + PnL, so a different number means it keeps its stack wrong.
 
-None of this runs in Release: `[Conditional("DEBUG")]` removes the calls and the evaluation of their arguments, and `#if DEBUG` removes the stored stacks and the method bodies. The Release IL of `RoundPlay` and `HandleEarlyFinish` is identical to the build before this was added, and the two `DebugOnly` methods remain as empty methods that nothing calls. `RoundPlay_ShouldNotRunDebugOnlyCode_InRelease` checks that nothing is logged and that no extra stacks are read.
+The log doesn't run in Release: `[Conditional("DEBUG")]` removes the calls and the evaluation of their arguments, so the stacks aren't read either. The PnL totals are kept in every build: hands that end early take 1–3 ns (1.4–2.8%) more for them, as 2 vector subtracts, and showdowns show no measurable difference. `RoundPlay_ShouldNotRunDebugOnlyCode_InRelease` checks that nothing is logged and that no extra stacks are read.
 
 `PokerBot2.csproj` settings:
 
@@ -830,6 +831,17 @@ What the measurements say:
 - Hands that end because everyone else folded don't write showdown entries.
 
 ## Changelog
+
+### 2026-12-13
+
+API changes:
+- **`Arena.GetPnL()`**: each seat's total PnL over every hand the arena has played, counted by the arena from the chips it moved and kept in every build. See the [agent contract](#agent-contract-iagent).
+- `HandleEarlyFinish` takes the hand's bets (`handBet`), to count the PnL.
+
+Debug log:
+- Each player's line at the end of a hand now shows the stack after the hand, the arena's PnL for the hand and the total so far, instead of `stack before -> stack after` and their difference. The Debug-only start stacks are gone. See [Build settings and performance](#build-settings-and-performance).
+
+Cost, against the code before, best of 3 processes (JIT, AVX-512, agents that always call or always fold): hands that end early take 1–3 ns more (1.4–2.8%), and showdowns are the same within 1.1%.
 
 ### 2026-12-07
 

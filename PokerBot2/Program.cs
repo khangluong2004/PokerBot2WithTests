@@ -22,7 +22,7 @@ Span<int> testBoard = [1, 2, 3, 4, 5];
 Console.WriteLine($"Test win-rate calc {WinLoseRateExactCalculator.GetWinLoseRateRiverHeadup(testBoard, 0, 50)}");
 
 Logger.DebugOnlyConsoleLog("Test play: Human player vs EV player");
-Arena arena = new(2, [new HumanPlayer(1), new EVPlayer(2, 2)]);
+Arena arena = new(2, [new HumanPlayer(1), new EVPlayerTuned(2, 2)]);
 while (true)
 {
     arena.RoundPlay();

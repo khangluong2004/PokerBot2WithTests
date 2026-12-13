@@ -50,11 +50,9 @@ namespace PokerBot2
         // Bits per card in the showdown's board entry
         public const int CARD_BITS = 6;
         readonly Game game;
-#if DEBUG
-        // Each seat's stack when the current hand started, for DebugOnlyLogPnL. Set by RoundPlay, so it stays 0 when a
-        // test calls HandleShowdown directly
-        readonly double[] debugStartStacks = new double[SEAT_LANES];
-#endif
+           // Total PnL of each seat over every hand played (seat = index in the agent list given to the constructor),
+        // padded to SEAT_LANES for the vector code
+        readonly double[] totalPnL = new double[SEAT_LANES];
 
         // seed: fixed seed for reproducible games, null = random seed
         public Arena(int numPlayer, IList<IAgent> agents, int? seed = null)
@@ -84,32 +82,22 @@ namespace PokerBot2
             }
         }
 
-        // The DebugOnly methods cost nothing in Release: [Conditional] removes the calls and the evaluation of their
-        // arguments, and #if removes the stored stacks
-        [Conditional("DEBUG")]
-        private void DebugOnlyRecordStartStacks()
-        {
-#if DEBUG
-            for (int i = 0; i < numPlayer; i++)
-            {
-                debugStartStacks[i] = agents[i].GetStack();
-            }
-#endif
-        }
+        // Total PnL of each seat over every hand played so far, in the order the agents were given to the constructor:
+        // what the arena paid the seat minus what the seat bet. The arena counts it from the chips it moved, so an agent
+        // that keeps its stack wrong can't change it. The span shows the live totals: copy it (ToArray) for a snapshot
+        public ReadOnlySpan<double> GetPnL() => totalPnL.AsSpan(0, numPlayer);
 
-        // Logs what the player actually gained or lost over the hand: stack after the hand - stack before the hand.
-        // The pot winning is logged next to it, and is not the same: it includes the player's own bets coming back.
-        // Call once the pot is paid
+        // Logs a seat's result for the hand, once the pot is paid: the pot winning (what the pot paid, which includes the
+        // seat's own bets coming back), the stack the agent reports, the PnL of the hand and the total so far.
+        // Costs nothing in Release: [Conditional] removes the calls and the evaluation of their arguments
         [Conditional("DEBUG")]
-        private void DebugOnlyLogPnL(int seat, double potWinning)
+        private void DebugOnlyLogPnL(int seat, double potWinning, double pnl)
         {
-#if DEBUG
-            double stack = agents[seat].GetStack();
             Logger.DebugOnlyConsoleLog($"Player {ids[seat]}" +
                 $": Pot winning {potWinning}" +
-                $": Stack {debugStartStacks[seat]} -> {stack}" +
-                $": PnL {stack - debugStartStacks[seat]}");
-#endif
+                $": Stack {agents[seat].GetStack()}" +
+                $": PnL {pnl}" +
+                $": Total PnL {totalPnL[seat]}");
         }
 
         // Next seat clockwise, without the integer division of (seat + 1) % numPlayer
@@ -449,7 +437,8 @@ namespace PokerBot2
                 Logger.DebugOnlyConsoleLog($"Player {ids[i]}" +
                     $": Hand [{Game.CardToString(agents[i].GetDealCard().card1)}, {Game.CardToString(agents[i].GetDealCard().card2)}]" +
                     $": Fold {isFold[i]}");
-                DebugOnlyLogPnL(i, pnl[i] + handBet[i]);
+                totalPnL[i] += pnl[i];
+                DebugOnlyLogPnL(i, pnl[i] + handBet[i], pnl[i]);
                 history.Add(EncodeHistoryShowdownPnL(ids[i], pnl[i]));
             }
         }
@@ -499,14 +488,33 @@ namespace PokerBot2
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void HandleEarlyFinish(int winner, double pot)
+        // handBet: what each seat bet over the whole hand
+        public void HandleEarlyFinish(int winner, double pot, Span<double> handBet)
         {
             Logger.DebugOnlyConsoleLog($"Finished early: winner {agents[winner].GetId()}: win {pot}");
             agents[winner].ReceiveReturn(pot);
+            // Everyone loses what they bet and the winner gets the pot: 2 vector subtracts for all seats when handBet is
+            // padded (as RoundPlay allocates it). Padding lanes are 0 and stay 0
+            if (Vector512.IsHardwareAccelerated && handBet.Length >= SEAT_LANES)
+            {
+                ref double total = ref MemoryMarshal.GetArrayDataReference(totalPnL);
+                ref double bets = ref MemoryMarshal.GetReference(handBet);
+                (Vector512.LoadUnsafe(ref total) - Vector512.LoadUnsafe(ref bets)).StoreUnsafe(ref total);
+                (Vector512.LoadUnsafe(ref total, VECTOR_LANES) - Vector512.LoadUnsafe(ref bets, VECTOR_LANES)).StoreUnsafe(ref total, VECTOR_LANES);
+            }
+            else
+            {
+                for (int i = 0; i < numPlayer; i++)
+                {
+                    totalPnL[i] -= handBet[i];
+                }
+            }
+            totalPnL[winner] += pot;
 #if DEBUG
             for (int i = 0; i < numPlayer; i++)
             {
-                DebugOnlyLogPnL(i, i == winner ? pot : 0);
+                double potWinning = i == winner ? pot : 0;
+                DebugOnlyLogPnL(i, potWinning, potWinning - handBet[i]);
             }
 #endif
             dealer = NextSeat(dealer);
@@ -532,7 +540,6 @@ namespace PokerBot2
                 ids[i] = agents[i].GetId();
                 Debug.Assert(agents[i].GetStack() > 0, "Players with no chips can't be dealt in");
             }
-            DebugOnlyRecordStartStacks();
 
             Span<bool> isFold = stackalloc bool[numPlayer];
             Span<double> isAllIn = stackalloc double[numPlayer]; // Stored the all-in amount
@@ -582,7 +589,7 @@ namespace PokerBot2
                 Game.PREFLOP_BOARD_SIZE, pot, activePlayers, numAllIn, bigBlindAmount, NextSeat(bigBlind), bigBlindAmount - smallBlindAmount);
 
             if (isFinished != NO_WINNER) {
-                HandleEarlyFinish(isFinished, pot);
+                HandleEarlyFinish(isFinished, pot, handBet);
                 return;
             }
 
@@ -602,7 +609,7 @@ namespace PokerBot2
 
             if (isFinished != NO_WINNER)
             {
-                HandleEarlyFinish(isFinished, pot);
+                HandleEarlyFinish(isFinished, pot, handBet);
                 return;
             }
 
@@ -620,7 +627,7 @@ namespace PokerBot2
 
             if (isFinished != NO_WINNER)
             {
-                HandleEarlyFinish(isFinished, pot);
+                HandleEarlyFinish(isFinished, pot, handBet);
                 return;
             }
 
@@ -640,7 +647,7 @@ namespace PokerBot2
 
             if (isFinished != NO_WINNER)
             {
-                HandleEarlyFinish(isFinished, pot);
+                HandleEarlyFinish(isFinished, pot, handBet);
                 return;
             }
 

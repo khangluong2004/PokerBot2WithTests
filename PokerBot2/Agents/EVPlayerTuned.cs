@@ -1,14 +1,12 @@
 ﻿using MathNet.Numerics;
-using MathNet.Numerics.Distributions;
 using PokerBot2.GameSpace;
-using static System.Runtime.InteropServices.JavaScript.JSType;
 
 namespace PokerBot2.Agents
 {
     internal class EVPlayerTuned : IAgent
     {
         // A slightly more "natural" EV Player, since the 
-        // other EV player never raises.
+        // other EV player never raises. Details below.
 
         private int id;
         private double stack;
@@ -86,13 +84,13 @@ namespace PokerBot2.Agents
 
             // Assume the opponent is "sticky" and will always call our raise, then:
             // Nb = number of betting player
-            // EV(bet) = winRate * (pot + bet) + loseRate * -bet + Sum of [tieRate * ((pot + bet + (bet - toCall) * (Nb-1))/split - bet)] for all possible number of tied players
-            // = winRate * (pot + bet) + loseRate * -bet + Sum of[tieRate * ((pot + bet * Nb - toCall * (Nb - 1)) / split - bet)]
-            // = pot * (winRate + Sum of [tieRate /split]) + bet * (winRate-loseRate +  Sum of [Nb * tieRate /split - tieRate]) + Sum of[tieRate * (-toCall * (Nb - 1)) / split)]
-            // = pot * (winRate + Sum of [tieRate /split]) + bet * (winRate - loseRate +  Nb * Sum of [tieRate /split] - tieRateAll) + (-toCall * (Nb - 1)) * Sum of[tieRate * / split)]
+            // EV(bet) = winRate * (pot + (bet - toCall) * (Nb-1)) + loseRate * -bet + Sum of [tieRate * ((pot + bet + (bet - toCall) * (Nb-1))/split - bet)] for all possible number of tied players
+            // = winRate * (pot + bet * (Nb - 1) - toCall * (Nb - 1)) + loseRate * -bet + Sum of[tieRate * ((pot + bet * Nb - toCall * (Nb - 1)) / split - bet)]
+            // = pot * (winRate + Sum of [tieRate /split]) + bet * ((Nb - 1) * winRate-loseRate +  Sum of [Nb * tieRate /split - tieRate]) + Sum of[tieRate * (-toCall * (Nb - 1)) / split)] + -toCall * (Nb - 1) * winRate
+            // = pot * (winRate + Sum of [tieRate /split]) + bet * ((Nb - 1) * winRate - loseRate +  Nb * Sum of [tieRate /split] - tieRateAll) + (-toCall * (Nb - 1)) * [winRate + Sum of[tieRate * / split)]]
             // = C + bet * Bet_mult
 
-            // Also, on a conservative side, the bot is capped at 3 x pot instead of all-in,
+            // Also, on a conservative side, the bot is capped at 1.5 x pot instead of all-in (to keep opponent sticky),
             // and won't raise unless its betMultRaise is positive (and evRaise > evCall).
 
 
@@ -112,23 +110,24 @@ namespace PokerBot2.Agents
             }
 
             var betMultCall = sumTieRateSplit - (1 - winRateAll); // simplified sumTieRateSplit - (1 - winRateAll - loseRateAll) - loseRateAll
-            var betMultRaise = winRateAll + bettingPlayers * sumTieRateSplit - (1 - winRateAll);
             var evCall = pot * (winRateAll + sumTieRateSplit) + toCall * betMultCall;
-            var raiseCap = Math.Max((toCall + minRaise), 3 * pot);
-            var evRaise = pot * (winRateAll + sumTieRateSplit) + Math.Min(stack, raiseCap) * betMultCall + -toCall * (bettingPlayers - 1) * sumTieRateSplit;
+            var raiseCap = Math.Max((toCall + minRaise), 1.5 * pot);
+            var betMultRaise = (bettingPlayers - 1) * winRateAll + bettingPlayers * sumTieRateSplit - (1 - winRateAll);
+            var evRaise = pot * (winRateAll + sumTieRateSplit) + Math.Min(stack, raiseCap) * betMultRaise + -toCall * (bettingPlayers - 1) * (winRateAll + sumTieRateSplit);
 
             Logger.DebugOnlyConsoleLog($"Player {id} [{Game.CardToString(lowCard)}, {Game.CardToString(highCard)}]: " +
                 $"evCall: {evCall}, betMult: {betMultCall}, winRateAll: {winRateAll}, loseRateAll: {loseRateAll}, " +
                 $"sumTieRateSplit: {sumTieRateSplit}");
 
             // See if we can raise
-            if (evRaise > evCall && betMultRaise > 0)
+            if (!Double.IsInfinity(minRaise) && evRaise > 0 && evRaise > evCall && betMultRaise > 0)
             {
                 if (raiseCap >= stack)
                 {
                     return Game.ALL_IN_VALUE;
                 } else
                 {
+                    stack -= raiseCap;
                     return raiseCap;
                 }
             }
@@ -156,7 +155,7 @@ namespace PokerBot2.Agents
             }
             else
             {
-                throw new Exception($"betMultCall is not expected to be negative: {betMultCall}");
+                throw new Exception($"betMultCall is not expected to be positive: {betMultCall}");
             }
         }
 

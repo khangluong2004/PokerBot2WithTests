@@ -364,9 +364,9 @@ namespace PokerBot2UnitTests
 
             Assert.Multiple(() =>
             {
-                Assert.That(log, Does.Contain($"Player 0: Pot winning 0: Stack {Game.STACK} -> {Game.STACK}: PnL 0"));
-                Assert.That(log, Does.Contain($"Player 1: Pot winning 0: Stack {Game.STACK} -> {Game.STACK - 10}: PnL -10"));
-                Assert.That(log, Does.Contain($"Player 2: Pot winning 30: Stack {Game.STACK} -> {Game.STACK + 10}: PnL 10"));
+                Assert.That(log, Does.Contain($"Player 0: Pot winning 0: Stack {Game.STACK}: PnL 0: Total PnL 0"));
+                Assert.That(log, Does.Contain($"Player 1: Pot winning 0: Stack {Game.STACK - 10}: PnL -10: Total PnL -10"));
+                Assert.That(log, Does.Contain($"Player 2: Pot winning 30: Stack {Game.STACK + 10}: PnL 10: Total PnL 10"));
             });
         }
 
@@ -386,13 +386,13 @@ namespace PokerBot2UnitTests
                 foreach (var agent in agents)
                 {
                     double pnl = agent.Stack - Game.STACK;
-                    Assert.That(log, Does.Contain($"Player {agent.Id}: Pot winning {pnl + Game.BIG_BLIND}: Stack {Game.STACK} -> {agent.Stack}: PnL {pnl}"));
+                    Assert.That(log, Does.Contain($"Player {agent.Id}: Pot winning {pnl + Game.BIG_BLIND}: Stack {agent.Stack}: PnL {pnl}: Total PnL {pnl}"));
                 }
             });
         }
 #else
         [Test]
-        // Release: nothing is logged, the only stack reads are the 2 for the blinds, and the stored stacks don't exist.
+        // Release: nothing is logged, and the only stack reads are the 2 for the blinds.
         public void RoundPlay_ShouldNotRunDebugOnlyCode_InRelease([Values] bool goesToShowdown)
         {
             var agents = Agents(3);
@@ -408,13 +408,12 @@ namespace PokerBot2UnitTests
             {
                 Assert.That(log, Is.Empty);
                 Assert.That(agents.Sum(a => a.NumGetStack), Is.EqualTo(2));
-                Assert.That(typeof(Arena).GetField("debugStartStacks", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance), Is.Null);
             });
         }
 #endif
 
-        // Plays seeded random hands (seeded agents and deck), asserting chips are conserved after every hand.
-        // Debug.Assert failures inside the arena also fail the test.
+        // Plays seeded random hands (seeded agents and deck), asserting chips are conserved after every hand, and that the
+        // arena's PnL totals match the stack changes. Debug.Assert failures inside the arena also fail the test.
         private static void PlayRandomHands(int seed, int numPlayer, int hands)
         {
             var random = new Random(seed);
@@ -442,6 +441,8 @@ namespace PokerBot2UnitTests
                 };
             }
             var arena = new Arena(numPlayer, [.. agents], seed);
+            // Each seat's stack changes summed over the hands, to check GetPnL against
+            var expectedPnL = new double[numPlayer];
 
             for (int hand = 0; hand < hands; hand++)
             {
@@ -451,12 +452,33 @@ namespace PokerBot2UnitTests
                     agents.ForEach(a => a.Stack = Game.STACK);
                 }
                 double total = agents.Sum(a => a.Stack);
+                var before = agents.Select(a => a.Stack).ToArray();
 
                 arena.RoundPlay();
 
+                for (int i = 0; i < numPlayer; i++)
+                {
+                    expectedPnL[i] += agents[i].Stack - before[i];
+                }
                 Assert.That(agents.Sum(a => a.Stack), Is.EqualTo(total).Within(1e-6), $"Hand {hand}");
                 Assert.That(agents.All(a => a.Stack >= 0), $"Hand {hand}");
+                Assert.That(arena.GetPnL().ToArray(), Is.EqualTo(expectedPnL).Within(1e-6), $"Hand {hand}");
             }
+        }
+
+        [Test]
+        // GetPnL adds up every hand: everyone folds to the big blind, who wins the small blind. The dealer moves one
+        // seat per hand, so seats 1 and 2 are the blinds in the first hand and seats 2 and 0 in the second.
+        public void GetPnL_ShouldAddUpEveryHand()
+        {
+            var agents = Agents(3);
+            var arena = new Arena(3, [.. agents]);
+
+            Assert.That(arena.GetPnL().ToArray(), Is.EqualTo(new double[] { 0, 0, 0 }));
+            arena.RoundPlay();
+            Assert.That(arena.GetPnL().ToArray(), Is.EqualTo(new double[] { 0, -10, 10 }));
+            arena.RoundPlay();
+            Assert.That(arena.GetPnL().ToArray(), Is.EqualTo(new double[] { 10, -10, 0 }));
         }
 
         [Test]
