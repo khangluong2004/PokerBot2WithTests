@@ -4,7 +4,7 @@
     {
         FOLD,
         CALL,
-        POT_RAISE,
+        POT_RAISE_OR_ALLIN, // After 3-bet, auto all-in
         NUM_ACTIONS
     }
 
