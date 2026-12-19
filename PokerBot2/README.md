@@ -4,6 +4,7 @@ A fast No-Limit Texas Hold'em engine for training poker bots in house. It deals 
 
 - `Game.cs`: card encoding, dealing, hand evaluation (table-based `EvalHandRank`, plus the bit-operation evaluator in scalar and AVX-512 batch form).
 - `Arena.cs`: table, betting rounds, side pots, showdown, history encoding.
+- `GameState.cs`: one hand as a struct that its users can't change, with the betting rules. `RoundPlay` plays every hand on it, and the static `Arena` functions step through it for tree search such as CFR (see [Game state for tree search (CFR)](#game-state-for-tree-search-cfr)).
 - `Agents/IAgent.cs`: the agent contract. `Agents/HumanPlayer.cs` is a console agent.
 - `PokerBot2.csproj`: build settings for speed (see [Build settings and performance](#build-settings-and-performance)).
 - `../PokerBot2UnitTests`: NUnit tests (`dotnet test`).
@@ -53,6 +54,7 @@ double Play(IList<int> history, Span<int> board, double toCall, double minRaise,
 
 - `toCall` is the exact number of chips needed to call, and `minRaise` is the minimum extra on top. `minRaise` is `+∞` when the player may not raise, i.e. a short all-in didn't reopen betting. To call, return `toCall` itself (not a recomputed amount): the arena compares the return value against it exactly. `pot` is every chip put in so far this hand, blinds included, before this action.
 - **Agents manage their own stack.** `Play` must subtract whatever it returns (fold and all-in excepted). The arena charges blinds with `ReceiveReturn(-blind)` and pays winnings with `ReceiveReturn(amount)`.
+- The arena reads every agent's `GetStack()` once at the start of every hand, after `Reset` and the deal, and counts the chips itself from there. An all-in puts in the stack the arena counted: `AllIn()` still has to empty the agent's stack and return it, and the two must match.
 - `Reset(playerId, position)` is called on every agent at the start of every hand, before the cards are dealt. `position` counts seats from the dealer: 0 is the dealer, 1 the seat to its left, and so on. Heads-up the dealer posts the small blind, so there 1 is the big blind. `HumanPlayer`, `EVPlayer` and `RandomPlayer` set their stack back to `Game.STACK` in it, as in a cash game where everyone rebuys, so every hand starts from 2,500 chips.
 - `GetDealCard()` returns the hole cards from `ReceiveDealCard`. `GetId()` must be unique per player and fit in 4 bits (`0..15`, and not `11`, see the history encoding). The arena reads the ids when it's created and again at the start of every hand.
 - `WitnessShowdown(board, shownHands)` is called on every agent at a showdown, before the pot is paid, including agents that folded. `board` is all 5 cards: an agent that folded, or stopped being asked to act because of all-ins, hasn't seen them all through `Play`. `shownHands` holds `(playerId, card1, card2)` for each player still in the hand, in seat order. As at a real table, folded hands stay hidden, and a hand won because everyone else folded shows nothing. The spans only live for the call, so copy what you want to keep.
@@ -66,6 +68,7 @@ The engine trusts the agents, so these checks cost nothing in Release builds:
 - Betting the whole stack is declared as `ALL_IN_VALUE`, never as a call or raise that leaves 0 chips.
 - A call matches `toCall` exactly, and a raise is at least `minRaise` (within `1e-9` chips, see [floating point](#floating-point)).
 - An agent never raises when `minRaise` is `+∞`.
+- After each action, the agent's `GetStack()` matches the chips the arena counted, and `AllIn()` returns that stack. This is the only check that reads the stack after every action.
 - Every seated player has more than 0 chips when a hand starts. Remove or top up busted players between hands.
 
 Run training at least once in Debug, so a misbehaving agent fails an assert instead of silently corrupting the game.
@@ -683,14 +686,60 @@ On fixed boards the gap is small. Each hand costs Two Plus Two 2 lookups instead
 
 `Arena.GetRoundBet(history, playerId)` decodes a player's current bet in the round. The other shifts and masks are constants in `Arena` too (`PLAYER_ID_MASK`, `BET_SHIFT`, `BET_MASK`, `CARD_BITS`).
 
+## Game state for tree search (CFR)
+
+`GameState` is one hand at one point in time: the chips, who has folded or is all-in, whose turn it is, the hole cards and the board. It has no public setters. The static functions below take a state and return a new one, leaving the one they were given as it was, so a tree search can keep each node's state and branch from it. They use the same rules as `RoundPlay`: a hand stepped through them writes the same history entries and pays the same amounts.
+
+| Function | What it does |
+|---|---|
+| `Arena.NewHand(dealer, stacks, holeCards, ids = default)` | A new hand with the blinds posted. `stacks`: the chips of each seat (2 to 9 seats). `holeCards`: 2 per seat, seat 0's cards first. `ids`: the player id of each seat in the history entries, 0, 1, 2… if left out |
+| `Arena.Act(in state, bet, out historyEntry)` | `state.CurrentPlayer` plays `bet`, with the values `Play` returns: `Game.FOLD_VALUE`, `state.ToCall` (call, 0 = check), `state.ToCall + r` with `r >= state.MinRaise` (raise), or `Game.ALL_IN_VALUE`. Calling or raising with the whole stack must be `Game.ALL_IN_VALUE`. `historyEntry` is the entry `RoundPlay` would write |
+| `Arena.DealStreet(in state, board)` | Deals the next street from `board[state.BoardCount..]`, so a board drawn in advance can be passed at every street, and starts its betting round |
+| `Arena.GetHandPnL(in state, pnl)` | Once the hand is over, each seat's PnL: what the pot paid it minus everything it bet. Heads-up, `pnl[1] == -pnl[0]` |
+| `Arena.GetWinnings(in state, winnings)` | Once the hand is over, what the pot pays each seat |
+
+`state.Phase` says what comes next: `PlayerToAct` (a decision node), `DealNextStreet` (a chance node) or `Finished` (a terminal node, with `state.Winner` set if everyone else folded). A betting round that nobody can act in, because everyone left is all-in, ends at once, so the next phase is already `DealNextStreet`. The state also has `CurrentPlayer`, `ToCall`, `MinRaise`, `Pot`, `BoardCount`, `CardsToDeal` and `Dealer`, and per seat `GetStack`, `GetRoundBet`, `GetBetThisHand`, `IsFolded`, `IsAllIn`, `GetId` and `GetHoleCards`, plus `GetBoardCard(index)`.
+
+```csharp
+// Heads-up, with both hands and the 5 board cards drawn in advance (chance sampling)
+GameState root = Arena.NewHand(0, [Game.STACK, Game.STACK], [p0Card1, p0Card2, p1Card1, p1Card2]);
+
+// Seat 0's utility at a node: seat 1's is the opposite
+double Walk(in GameState s, int[] board)
+{
+    if (s.Phase == HandPhase.Finished)
+    {
+        Span<double> pnl = stackalloc double[2];
+        Arena.GetHandPnL(in s, pnl);
+        return pnl[0];
+    }
+    if (s.Phase == HandPhase.DealNextStreet)
+    {
+        return Walk(Arena.DealStreet(in s, board), board);
+    }
+    double stack = s.GetStack(s.CurrentPlayer);
+    double call = s.ToCall >= stack ? Game.ALL_IN_VALUE : s.ToCall;
+    GameState called = Arena.Act(in s, call, out int entry);    // s is unchanged
+    // ...fold (if s.ToCall > 0), and raise if s.MinRaise is finite: s.ToCall + r < stack, or Game.ALL_IN_VALUE
+}
+```
+
+- **Copies**: a `GameState` is 304 bytes, with room for 9 seats. Pass it with `in`: every function and property that only reads it is `readonly`, so the compiler makes no defensive copy. Each `Act` or `DealStreet` copies it once.
+- **Cost**, heads-up, JIT, Ryzen 9 9900X: `Act` 6 ns, `DealStreet` 6.5 ns, `GetHandPnL` 15 ns at a showdown (both hands evaluated) and 3 ns after a fold. Walking the whole heads-up tree of fold, call and pot raise or all-in on one board (2,705 nodes, half of them terminal) takes 33 ns per node.
+- **History**: `Act` gives each action's entry. A history kept like `RoundPlay`'s starts with the 2 blind entries, `EncodeHistoryBetState(state.GetId(seat), state.GetBetThisHand(seat), 0, state.IsAllIn(seat) ? 1 : 0)` for the small blind then the big blind, and has `EncodeHistoryDealState()` before each street.
+- **Checks**: the same `Debug.Assert`s as the arena's (see [Assumptions](#assumptions-checked-by-debugassert-only)). Run the tree search once in Debug.
+- `RoundPlay` changes its own state in place with the same internal functions, so it doesn't pay for the copies.
+
 ## Arena implementation notes
 
-**Zero allocations per hand**, under both the JIT and Native AOT. Everything per hand lives in `stackalloc` spans (one entry per seat, with the chip buffers padded to 16 for AVX-512), and the history list keeps its capacity across hands.
+**Zero allocations per hand**, under both the JIT and Native AOT. The hand is a `GameState` local in `RoundPlay`, changed in place. The cards and stacks it starts from and the showdown's buffers are arrays the arena allocates once, and the history list keeps its capacity across hands. Only the showdown's payout (`GameState.PayShowdown`, which calls no agent) uses `stackalloc`.
 
 What the betting loop avoids, and why:
 - **No integer division**: the next seat is `seat + 1 == numPlayer ? 0 : seat + 1` instead of `(seat + 1) % numPlayer`. A division is 10+ cycles, and the loop moves to the next seat on every action.
 - **No interface calls for bookkeeping**: agents are kept in an `IAgent[]` and the history in a `List<int>` (not `IList<>`), and player ids are cached in an `int[]`. Only the real agent calls (`Play`, `AllIn`, `ReceiveDealCard`, `GetDealCard`, `ReceiveReturn`, `WitnessShowdown`) go through the interface.
-- **Spans passed by value** to `RoundBet` (not `ref Span`), so the JIT can keep their pointers and lengths in registers.
+- **No `stackalloc` where the agents are called** (`RoundPlay`, `HandleShowdown`): the JIT compiles a method with `stackalloc` straight to full optimization, without the dynamic PGO that devirtualizes and inlines the agent calls. That was most of why the first version of the `GameState` arena, with the betting loop moved into `RoundPlay`, took 30–37% longer than the code before at 6–9 players.
+- **The rules are inlined into the betting loop** (`ApplyAction`, `FindPlayerToAct`, `EndRound`): about 11% less time per hand at 9 players. The static `Act` calls an out-of-line copy (`ApplyActionOutOfLine`) instead: inlined there, each step took 10 ns instead of 6.
+- **The showdown is out of `GetWinnings`** (`PayShowdown`), so a hand won by a fold doesn't pay for its `stackalloc` buffers: 11 → 3 ns per `GetHandPnL` heads-up.
 - **Side-pot entitlement computed once**, just before the showdown. It used to be recomputed after every betting round, which is a 9×9 loop once anyone is all-in, even for hands that end early.
 - **No sort at showdown**: the payout takes the best hand still in (a scan over a bit-per-seat mask), pays it, and only looks further down for the side pots that hand isn't entitled to. That's usually a single pass. The insertion sort of all hands it replaces cost about 80 ns per 9-player showdown, mostly mispredicted branches. Ties go to `PaySplit`, which orders only the tied seats by entitled pot. (`Span.Sort` was never an option: its default comparer allocated 48 B per showdown under Native AOT.)
 - **Showdown hands are evaluated with `EvalHandRank`**: the board's key and mask (`HandKeyMask(board)`, one vector) are computed once, and each player adds 2 hole cards and does 1–2 table lookups. Heads-up this takes 13 ns instead of 25 ns, because the old AVX-512 batch only pays off for 8 hands at a time. See the [showdown numbers](#build-settings-and-performance), and [When the tables aren't in cache](#when-the-tables-arent-in-cache) for when it doesn't win.
@@ -699,13 +748,14 @@ What the betting loop avoids, and why:
 
 ### SIMD
 
-Most of a hand can't be vectorized. The betting loop is sequential: each action depends on the previous agent's decision. Dealing and the agent calls are sequential too. The parts that are data-parallel over the seats (at most 9) use AVX-512 when `Vector512.IsHardwareAccelerated`:
+Most of a hand can't be vectorized. The betting loop is sequential: each action depends on the previous agent's decision. Dealing and the agent calls are sequential too. The parts that are data-parallel over the seats (at most 9) use AVX-512 when `Vector512.IsHardwareAccelerated`, and AVX2 otherwise for the per-seat adds:
 
 | Where | What | Time, scalar → vector (9 players) |
 |---|---|---|
 | `Game.EvalHandValues` | Batch evaluation, 8 hands per instruction. The Arena no longer uses it: `EvalHandRank` is faster at 2 to 9 players while its tables are in cache | See [Hand evaluation](#hand-evaluation) |
 | `ComputeEntitledPot` | Side-pot entitlement Σⱼ min(bet[i], bet[j]) for every seat at once: per seat j, 2 × `vminpd` + 2 × `vaddpd` | 20 → 2 ns per showdown with an all-in |
-| End of `RoundBet` | `handBet += totalBet` for every seat: 2 vector adds | 4 → 0.7 ns per street |
+| End of a betting round (`GameState.EndRound`) | `handBet += roundBet` for every seat: 1 vector add for seats 0–7 (2 with AVX2), then seat 8 | 4 → 0.7 ns per street |
+| `HandleEarlyFinish` | `totalPnL -= handBet` for every seat, the same way | 3–4 ns less per hand won by a fold, at 6–9 players |
 
 Tried and not kept:
 - **Vector best-hand search at showdown** (`vpmaxsq` reduction, `vpcmpeqq` for the ties): no faster than the scalar bitmask scan in whole-hand benchmarks, and slower heads-up. With at most 9 seats, the shuffles of the horizontal max cost about as much as the scalar loop. It only won (50 → 34 ns) in a contrived test where every player had a different all-in amount.
@@ -740,7 +790,7 @@ Player 2: Pot winning 30: Stack 2510: PnL 10: Total PnL 10
 
 The pot winning is what the player got from the pot, which includes their own bets coming back. The PnL is the arena's count: the pot winning minus what the player bet in the hand. The stack is what the agent reports (`GetStack`) after the hand. An agent that starts every hand from 2,500 should show 2,500 + PnL, so a different number means it keeps its stack wrong.
 
-The log doesn't run in Release: `[Conditional("DEBUG")]` removes the calls and the evaluation of their arguments, so the stacks aren't read either. The PnL totals are kept in every build: hands that end early take 1–3 ns (1.4–2.8%) more for them, as 2 vector subtracts, and showdowns show no measurable difference. `RoundPlay_ShouldNotRunDebugOnlyCode_InRelease` checks that nothing is logged and that no extra stacks are read.
+The log doesn't run in Release: `[Conditional("DEBUG")]` removes the calls and the evaluation of their arguments, so the stacks aren't read either. The PnL totals are kept in every build: hands that end early take 1–3 ns (1.4–2.8%) more for them, as 2 vector subtracts, and showdowns show no measurable difference. `RoundPlay_ShouldNotRunDebugOnlyCode_InRelease` checks that nothing is logged and that the only stacks read are the one per seat that the hand starts from.
 
 `PokerBot2.csproj` settings:
 
@@ -831,6 +881,35 @@ What the measurements say:
 - Hands that end because everyone else folded don't write showdown entries.
 
 ## Changelog
+
+### 2026-12-19
+
+API changes:
+- **`GameState` and static functions on `Arena`** to step through a hand without agents, for tree search such as CFR: `Arena.NewHand`, `Act`, `DealStreet`, `GetHandPnL` and `GetWinnings`. See [Game state for tree search (CFR)](#game-state-for-tree-search-cfr).
+- `RoundPlay` plays every hand on a `GameState` with the same rules. The betting, side-pot and payout code moved from `Arena` into `GameState`. `RoundBet` is gone, `HandleEarlyFinish` is private, and `HandleShowdown` is internal and takes the finished state (the tests build one with `GameState.AtShowdown`).
+
+Behaviour:
+- The arena reads every agent's stack at the start of each hand (it read only the 2 blinds'), and counts the chips itself from there. An all-in puts in the stack the arena counted, and `AllIn()` must return the same amount. Debug builds check after every action that the agent's stack matches. See the [agent contract](#agent-contract-iagent).
+- At a showdown, `ReceiveReturn` is called in seat order instead of best hand first. Each agent gets the same amounts.
+- Debug log: a player who neither bet nor won the hand shows `PnL 0` instead of `PnL -0`.
+
+Results are unchanged: 200,000 seeded hands at each table size from 2 to 9 players replay identically against the code before (history, stacks, PnL totals and every agent call), in Release and Debug, with and without AVX-512 and AVX2.
+
+Performance, against the code before, best of 3 processes × 5 runs of 1M hands (JIT, AVX-512, the 9 rows in one process, always call first; "mixed" folds 25%, goes all-in 3% and raises the pot 15% of the time):
+
+| Agents | Players | Before (ns/hand) | Now (ns/hand) | Change |
+|---|---|---|---|---|
+| Always call | 2 | 129 | 109 | −15% |
+| Always call | 6 | 242 | 213 | −12% |
+| Always call | 9 | 321 | 298 | −7% |
+| Always fold | 2 | 39 | 34 | −14% |
+| Always fold | 6 | 82 | 69 | −16% |
+| Always fold | 9 | 114 | 96 | −15% |
+| Mixed | 2 | 115 | 101 | −13% |
+| Mixed | 6 | 393 | 328 | −17% |
+| Mixed | 9 | 562 | 448 | −20% |
+
+Most of the gain is from allocating `RoundPlay`'s buffers once instead of with `stackalloc`, so that the JIT profiles it and devirtualizes the agent calls in it (see [Arena implementation notes](#arena-implementation-notes)). The code before would have gained from that too.
 
 ### 2026-12-13
 

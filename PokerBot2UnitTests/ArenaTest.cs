@@ -99,6 +99,15 @@ namespace PokerBot2UnitTests
             return [.. cardStrings.Select(Game.StringToCard)];
         }
 
+        // A hand at the showdown with these bets over the hand, the agents' ids and hole cards, and every player still in
+        // all-in. The pot each player is entitled to comes from the bets
+        private static GameState Showdown(List<TestAgent> agents, int[] board, bool[] isFold, double[] handBets, double pot)
+        {
+            int[] ids = [.. agents.Select(a => a.Id)];
+            int[] holeCards = [.. agents.SelectMany(a => new[] { a.Hole.card1, a.Hole.card2 })];
+            return GameState.AtShowdown(ids, holeCards, board, handBets, isFold, pot);
+        }
+
         private static double CallPolicy(TestAgent agent, double toCall, double minRaise)
         {
             if (toCall >= agent.Stack)
@@ -181,7 +190,7 @@ namespace PokerBot2UnitTests
 
             var board = Cards("2♣", "7♦", "9♥", "J♠", "K♣");
             // Bets of 100, 500, 500: entitled to 100 * 3 and 100 + 500 + 500
-            arena.HandleShowdown(board, new bool[3], new double[] { 300, 1100, 1100 }, new double[] { 100, 500, 500 }, 1100);
+            arena.HandleShowdown(Showdown(agents, board, new bool[3], new double[] { 100, 500, 500 }, 1100));
 
             var history = History(arena);
             Assert.Multiple(() =>
@@ -214,7 +223,7 @@ namespace PokerBot2UnitTests
             var arena = new Arena(3, [.. agents]);
 
             // Bets of 100, 500, 500: entitled to 100 * 3 and 100 + 500 + 500
-            arena.HandleShowdown(Cards("2♣", "7♦", "9♥", "J♠", "K♣"), new bool[3], new double[] { 300, 1100, 1100 }, new double[] { 100, 500, 500 }, 1100);
+            arena.HandleShowdown(Showdown(agents, Cards("2♣", "7♦", "9♥", "J♠", "K♣"), new bool[3], new double[] { 100, 500, 500 }, 1100));
 
             Assert.Multiple(() =>
             {
@@ -239,8 +248,8 @@ namespace PokerBot2UnitTests
 
             // The board is a broadway straight, so seats 0-2 tie. Bets of 500, 300, 100, and 200 from the folded
             // seat 3: entitled to 500 + 300 + 100 + 200, 300 + 300 + 100 + 200, 100 * 4 (and 700 for seat 3)
-            arena.HandleShowdown(Cards("10♣", "J♦", "Q♥", "K♠", "A♣"), [false, false, false, true],
-                new double[] { 1100, 900, 400, 700 }, new double[] { 500, 300, 100, 200 }, 1100);
+            arena.HandleShowdown(Showdown(agents, Cards("10♣", "J♦", "Q♥", "K♠", "A♣"), [false, false, false, true],
+                new double[] { 500, 300, 100, 200 }, 1100));
 
             // 400 split 3 ways, the next 500 split between seats 0 and 1, the last 200 to seat 0
             var history = History(arena);
@@ -267,7 +276,7 @@ namespace PokerBot2UnitTests
             var arena = new Arena(3, [.. agents]);
 
             // Bets of 100, 200, and 150 from the folded player: entitled to 100 * 3 and 100 + 200 + 150
-            arena.HandleShowdown(Cards("2♣", "7♦", "9♥", "J♠", "K♣"), [false, false, true], new double[] { 300, 450, 450 }, new double[] { 100, 200, 150 }, 450);
+            arena.HandleShowdown(Showdown(agents, Cards("2♣", "7♦", "9♥", "J♠", "K♣"), [false, false, true], new double[] { 100, 200, 150 }, 450));
 
             Assert.Multiple(() =>
             {
@@ -293,7 +302,7 @@ namespace PokerBot2UnitTests
             var arena = new Arena(3, [.. agents]);
 
             var board = Cards("2♣", "7♦", "9♥", "J♠", "K♣");
-            arena.HandleShowdown(board, [false, false, true], new double[] { 300, 450, 450 }, new double[] { 100, 200, 150 }, 450);
+            arena.HandleShowdown(Showdown(agents, board, [false, false, true], new double[] { 100, 200, 150 }, 450));
 
             var shown = new[] { (5, agents[0].Hole.card1, agents[0].Hole.card2), (3, agents[1].Hole.card1, agents[1].Hole.card2) };
             Assert.Multiple(() =>
@@ -392,7 +401,7 @@ namespace PokerBot2UnitTests
         }
 #else
         [Test]
-        // Release: nothing is logged, and the only stack reads are the 2 for the blinds.
+        // Release: nothing is logged, and the only stack reads are the one per seat when the hand starts.
         public void RoundPlay_ShouldNotRunDebugOnlyCode_InRelease([Values] bool goesToShowdown)
         {
             var agents = Agents(3);
@@ -407,7 +416,7 @@ namespace PokerBot2UnitTests
             Assert.Multiple(() =>
             {
                 Assert.That(log, Is.Empty);
-                Assert.That(agents.Sum(a => a.NumGetStack), Is.EqualTo(2));
+                Assert.That(agents.Sum(a => a.NumGetStack), Is.EqualTo(3));
             });
         }
 #endif
@@ -532,6 +541,94 @@ namespace PokerBot2UnitTests
                 // Small blind entry: id 1, bet 5, all-in flag
                 Assert.That(history[0], Is.EqualTo(Arena.EncodeHistoryBetState(1, 5, 0, 1)));
                 Assert.That(agents.Sum(a => a.Stack), Is.EqualTo(total));
+            });
+        }
+
+        [Test]
+        // Heads-up, the dealer posts the small blind and acts first. Act returns the next state and leaves the one it was
+        // given as it was, so a tree search can branch from it.
+        public void Act_ShouldReturnNewState_AndLeaveTheOldOne()
+        {
+            var start = Arena.NewHand(0, [Game.STACK, Game.STACK], Cards("A♠", "A♦", "K♠", "K♦"));
+            var called = Arena.Act(in start, start.ToCall, out int entry);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(start.Phase, Is.EqualTo(HandPhase.PlayerToAct));
+                Assert.That(start.CurrentPlayer, Is.EqualTo(0));
+                Assert.That(start.ToCall, Is.EqualTo(Game.BIG_BLIND - Game.SMALL_BLIND));
+                Assert.That(start.Pot, Is.EqualTo(Game.SMALL_BLIND + Game.BIG_BLIND));
+                Assert.That(start.GetStack(0), Is.EqualTo(Game.STACK - Game.SMALL_BLIND));
+
+                Assert.That(entry, Is.EqualTo(Arena.EncodeHistoryBetState(0, Game.BIG_BLIND, 0, 0)));
+                Assert.That(called.CurrentPlayer, Is.EqualTo(1));
+                Assert.That(called.ToCall, Is.EqualTo(0));
+                Assert.That(called.Pot, Is.EqualTo(2 * Game.BIG_BLIND));
+                Assert.That(called.GetStack(0), Is.EqualTo(Game.STACK - Game.BIG_BLIND));
+            });
+        }
+
+        [Test]
+        // A heads-up hand played with the static functions only: both check it down, the board comes in 3 streets
+        // from one 5-card array, and aces beat kings.
+        public void StaticFunctions_ShouldPlayHandToShowdown()
+        {
+            var board = Cards("2♣", "7♦", "9♥", "J♠", "3♣");
+            var state = Arena.NewHand(0, [Game.STACK, Game.STACK], Cards("A♠", "A♦", "K♠", "K♦"), [4, 9]);
+            var streets = new List<int>();
+            while (state.Phase != HandPhase.Finished)
+            {
+                state = state.Phase == HandPhase.PlayerToAct
+                    ? Arena.Act(in state, state.ToCall, out _)
+                    : Arena.DealStreet(in state, board);
+                streets.Add(state.BoardCount);
+            }
+            var winnings = new double[2];
+            var pnl = new double[2];
+            Arena.GetWinnings(in state, winnings);
+            Arena.GetHandPnL(in state, pnl);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(streets.Distinct(), Is.EqualTo(new[] { 0, 3, 4, 5 }));
+                Assert.That(state.Winner, Is.EqualTo(-1));
+                Assert.That(Enumerable.Range(0, 5).Select(state.GetBoardCard), Is.EqualTo(board));
+                Assert.That(state.GetId(1), Is.EqualTo(9));
+                Assert.That(winnings, Is.EqualTo(new double[] { 2 * Game.BIG_BLIND, 0 }));
+                Assert.That(pnl, Is.EqualTo(new double[] { Game.BIG_BLIND, -Game.BIG_BLIND }));
+            });
+        }
+
+        [Test]
+        // When the other player folds, the hand is over at once and the winner takes the pot.
+        public void StaticFunctions_ShouldFinishHand_WhenEveryoneElseFolds()
+        {
+            var state = Arena.NewHand(0, [Game.STACK, Game.STACK], Cards("A♠", "A♦", "K♠", "K♦"));
+            state = Arena.Act(in state, Game.FOLD_VALUE, out int entry);
+            var pnl = new double[2];
+            Arena.GetHandPnL(in state, pnl);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(entry, Is.EqualTo(Arena.EncodeHistoryBetState(0, 0, 1, 0)));
+                Assert.That(state.Phase, Is.EqualTo(HandPhase.Finished));
+                Assert.That(state.Winner, Is.EqualTo(1));
+                Assert.That(pnl, Is.EqualTo(new double[] { -Game.SMALL_BLIND, Game.SMALL_BLIND }));
+            });
+        }
+
+        [Test]
+        // Both blinds all-in for less than the big blind: nobody can act, so the hand goes straight to dealing.
+        public void NewHand_ShouldDealNextStreet_WhenBlindsLeaveNobodyToAct()
+        {
+            var state = Arena.NewHand(0, [5, 15], Cards("A♠", "A♦", "K♠", "K♦"));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(state.Phase, Is.EqualTo(HandPhase.DealNextStreet));
+                Assert.That(state.CardsToDeal, Is.EqualTo(Game.FLOP_BOARD_SIZE));
+                Assert.That(state.IsAllIn(0) && state.IsAllIn(1));
+                Assert.That(state.Pot, Is.EqualTo(20));
             });
         }
 

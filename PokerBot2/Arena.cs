@@ -1,9 +1,7 @@
 ﻿using PokerBot2.Agents;
 using System.Diagnostics;
-using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Runtime.Intrinsics;
 using PokerBot2.GameSpace;
 
 namespace PokerBot2
@@ -12,13 +10,7 @@ namespace PokerBot2
     {
         public const int DEALER_HISTORY_STATE = 11;
         // Tolerance for comparing chip amounts, which can be fractional after split pots
-        const double CHIP_EPSILON = 1e-9;
-        // Per-seat chip buffers are padded to 2 x Vector512<double>, so vector code can load them whole.
-        // Lanes past numPlayer stay 0 in totalBet and handBet. Nothing uses what the vector code computes in them
-        const int VECTOR_LANES = 8; // Vector512<double>.Count
-        const int SEAT_LANES = 2 * VECTOR_LANES;
-        // What RoundBet returns as the winner while more than one player is still in
-        const int NO_WINNER = -1;
+        internal const double CHIP_EPSILON = 1e-9;
         // The first player dealt in is 3 seats after the dealer: the one after the blinds, with 3 or more players
         const int UNDER_THE_GUN_OFFSET = 3;
 
@@ -50,14 +42,22 @@ namespace PokerBot2
         // Bits per card in the showdown's board entry
         public const int CARD_BITS = 6;
         readonly Game game;
-           // Total PnL of each seat over every hand played (seat = index in the agent list given to the constructor),
-        // padded to SEAT_LANES for the vector code
-        readonly double[] totalPnL = new double[SEAT_LANES];
+        // Total PnL of each seat over every hand played (seat = index in the agent list given to the constructor). One
+        // entry per seat up to Game.MAX_PLAYERS, for the vector subtraction in HandleEarlyFinish
+        readonly double[] totalPnL = new double[Game.MAX_PLAYERS];
+        // Per-hand buffers, allocated once instead of with stackalloc: the JIT compiles a method with a stackalloc
+        // straight to full optimization, without the profile (Dynamic PGO) that devirtualizes and inlines the agent
+        // calls. RoundPlay and HandleShowdown are where the agents are called
+        readonly int[] holeCardBuffer = new int[Game.NUM_HOLE_CARDS * Game.MAX_PLAYERS];
+        readonly double[] stackBuffer = new double[Game.MAX_PLAYERS];
+        readonly int[] boardBuffer = new int[Game.RIVER_BOARD_SIZE];
+        readonly double[] winningBuffer = new double[Game.MAX_PLAYERS];
+        readonly (int playerId, int card1, int card2)[] shownHandBuffer = new (int playerId, int card1, int card2)[Game.MAX_PLAYERS];
 
         // seed: fixed seed for reproducible games, null = random seed
         public Arena(int numPlayer, IList<IAgent> agents, int? seed = null)
         {
-            Debug.Assert(numPlayer <= Game.MAX_PLAYERS);
+            Debug.Assert(numPlayer >= 2 && numPlayer <= Game.MAX_PLAYERS);
             Debug.Assert(agents.Count == numPlayer, "One agent per seat");
             this.numPlayer = numPlayer;
             game = new Game(numPlayer, seed);
@@ -98,6 +98,18 @@ namespace PokerBot2
                 $": Stack {agents[seat].GetStack()}" +
                 $": PnL {pnl}" +
                 $": Total PnL {totalPnL[seat]}");
+        }
+
+        [Conditional("DEBUG")]
+        private static void DebugOnlyLogStreet(ReadOnlySpan<int> board)
+        {
+            string street = board.Length == Game.FLOP_BOARD_SIZE ? "Flop" : board.Length == Game.TURN_BOARD_SIZE ? "Turn" : "River";
+            var cards = new string[board.Length];
+            for (int i = 0; i < board.Length; i++)
+            {
+                cards[i] = Game.CardToString(board[i]);
+            }
+            Logger.DebugOnlyConsoleLog($"{street} betting: Board = [{string.Join(", ", cards)}]");
         }
 
         // Next seat clockwise, without the integer division of (seat + 1) % numPlayer
@@ -149,376 +161,62 @@ namespace PokerBot2
             return 0;
         }
 
-        // Spans are passed by value (not ref Span), so the JIT can keep their pointer and length in registers
-        public (double pot, int activePlayers, int numAllIn, int isFinished) RoundBet(Span<bool> isFold,
-            Span<double> isAllIn,
-            Span<double> totalBet,
-            Span<double> handBet,
-            Span<int> board,
-            int numCard,
-            double pot, int activePlayers,
-            int numAllIn,
-            double startBet, int startPlayer, double startRaise)
+        // ------------------------------------------------------------------------------------------------------------
+        // One hand as a GameState, without agents: for tree search such as CFR. Each function returns a new state and
+        // leaves the one it was given as it was. RoundPlay plays every hand with the same rules.
+        // ------------------------------------------------------------------------------------------------------------
+
+        // A new hand with the blinds posted. stacks: the chips of each seat (2 to 9 seats). holeCards: 2 per seat
+        // (seat 0's 2 cards, then seat 1's...). ids: the player id of each seat in the history entries, or empty for
+        // 0, 1, 2... The dealer posts the small blind heads-up. The result's Phase is PlayerToAct, or DealNextStreet if
+        // the blinds left nobody to act
+        public static GameState NewHand(int dealer, ReadOnlySpan<double> stacks, ReadOnlySpan<int> holeCards,
+            ReadOnlySpan<int> ids = default)
         {
-            int curPlayer = startPlayer;
-            int actionPlayer = curPlayer;
-
-            var prevRaise = startRaise;
-            var maxBet = startBet;
-            double bet, toCall;
-
-            int winner = NO_WINNER;
-            var preAllInMaxBet = maxBet;
-            Span<int> dealtBoard = board[..numCard];
-
-            // A player who already acted can only raise again once betting is re-opened by a full raise.
-            // Bit per seat: re-opening sets every bit in one instruction instead of filling a bool span
-            uint allSeats = (1u << numPlayer) - 1;
-            uint canRaise = allSeats;
-            do
-            {
-                if (activePlayers == 1)
-                {
-                    break;
-                }
-
-                // The last player not all-in only acts if they still have a bet to call
-                if (!isFold[curPlayer] && isAllIn[curPlayer] == 0
-                    && (activePlayers - numAllIn > 1 || totalBet[curPlayer] < maxBet))
-                {
-                    IAgent agent = agents[curPlayer];
-                    // Exact chips needed to call, and the min raise on top of it (infinite if betting not re-opened)
-                    toCall = maxBet - totalBet[curPlayer];
-                    bet = agent.Play(history, dealtBoard, toCall,
-                        ((canRaise >> curPlayer) & 1) != 0 ? prevRaise : double.PositiveInfinity, pot);
-                    Debug.Assert(bet == Game.FOLD_VALUE || bet == Game.ALL_IN_VALUE || agent.GetStack() >= 0,
-                        "Can't bet more than stack");
-                    if (bet == Game.FOLD_VALUE)
-                    {
-                        Logger.DebugOnlyConsoleLog($"Player {agent.GetId()}: Fold: Pot {pot}");
-                        isFold[curPlayer] = true;
-                        activePlayers--;
-                        history.Add(EncodeHistoryBetState(ids[curPlayer], 0, 1, 0));
-                    }
-                    else if (bet == Game.ALL_IN_VALUE)
-                    {
-                        isAllIn[curPlayer] = agent.AllIn();
-                        Logger.DebugOnlyConsoleLog($"Player {agent.GetId()}: All-In {isAllIn[curPlayer]}: Pot {pot}");
-                        numAllIn++;
-                        pot += isAllIn[curPlayer];
-
-                        totalBet[curPlayer] += isAllIn[curPlayer];
-
-                        history.Add(EncodeHistoryBetState(ids[curPlayer], (int) totalBet[curPlayer], 0, 1));
-
-                        if (totalBet[curPlayer] > maxBet)
-                        {
-                            var curRaise = totalBet[curPlayer] - maxBet;
-                            var curRaiseBeforeAllIn = totalBet[curPlayer] - preAllInMaxBet;
-                            // Everyone has to respond to the extra amount, even for a short all-in
-                            actionPlayer = curPlayer;
-                            if (curRaise >= prevRaise)
-                            {
-                                prevRaise = curRaise;
-                                preAllInMaxBet = totalBet[curPlayer];
-                                canRaise = allSeats;
-                            } else if (curRaiseBeforeAllIn >= prevRaise)
-                            {
-                                // Re-open betting if multiple short all-in reaches above full raise
-                                // Min raise stays the same
-                                preAllInMaxBet = totalBet[curPlayer];
-                                canRaise = allSeats;
-                            }
-
-                            maxBet = totalBet[curPlayer];
-                        }
-                    }
-                    // Compare with the exact toCall the agent got: recomputing totalBet + bet > maxBet can round
-                    // a call 1 ulp above maxBet once amounts are fractional, and turn it into a raise
-                    else if (bet > toCall)
-                    {
-                        Debug.Assert(((canRaise >> curPlayer) & 1) != 0, "Betting not re-opened, can only call or fold");
-                        // toCall + minRaise can round 1 ulp below the min raise with fractional amounts
-                        Debug.Assert(bet - toCall >= prevRaise - CHIP_EPSILON, "Need to raise minimum prev raise");
-                        Logger.DebugOnlyConsoleLog($"Player {agent.GetId()}: Raise {bet}: Pot {pot}");
-                        pot += bet;
-                        totalBet[curPlayer] += bet;
-                        prevRaise = totalBet[curPlayer] - maxBet;
-                        maxBet = totalBet[curPlayer];
-                        preAllInMaxBet = maxBet;
-                        actionPlayer = curPlayer;
-                        canRaise = allSeats;
-                        history.Add(EncodeHistoryBetState(ids[curPlayer], totalBet[curPlayer], 0, 0));
-                    }
-                    else
-                    {
-                        // Call (check if nothing to call)
-                        Debug.Assert(bet == toCall, "Must fold if bet less");
-                        Logger.DebugOnlyConsoleLog($"Player {agent.GetId()}: Call {bet}: Pot {pot}");
-                        pot += bet;
-                        // Set exactly to avoid floating point drift from maxBet
-                        totalBet[curPlayer] = maxBet;
-                        history.Add(EncodeHistoryBetState(ids[curPlayer], totalBet[curPlayer], 0, 0));
-                    }
-
-                    // Agents must declare ALL_IN_VALUE when betting their whole stack (no runtime check, for speed)
-                    Debug.Assert(bet == Game.FOLD_VALUE || bet == Game.ALL_IN_VALUE || agent.GetStack() > 0,
-                        "Betting the whole stack must be declared as all-in");
-                    canRaise &= ~(1u << curPlayer);
-                }
-
-                curPlayer = NextSeat(curPlayer);
-            } while (curPlayer != actionPlayer);
-
-            if (activePlayers == 1)
-            {
-                for (int i = 0; i < numPlayer; i++)
-                {
-                    if (!isFold[i])
-                    {
-                        winner = i;
-                        break;
-                    }
-                }
-            }
-
-            // 2 vector adds for all seats when the buffers are padded (as RoundPlay allocates them)
-            if (Vector512.IsHardwareAccelerated && handBet.Length >= SEAT_LANES && totalBet.Length >= SEAT_LANES)
-            {
-                ref double hand = ref MemoryMarshal.GetReference(handBet);
-                ref double round = ref MemoryMarshal.GetReference(totalBet);
-                (Vector512.LoadUnsafe(ref hand) + Vector512.LoadUnsafe(ref round)).StoreUnsafe(ref hand);
-                (Vector512.LoadUnsafe(ref hand, VECTOR_LANES) + Vector512.LoadUnsafe(ref round, VECTOR_LANES)).StoreUnsafe(ref hand, VECTOR_LANES);
-            }
-            else
-            {
-                for (int i = 0; i < numPlayer; i++)
-                {
-                    handBet[i] += totalBet[i];
-                }
-            }
-
-            return (pot, activePlayers, numAllIn, winner);
+            GameState state = default;
+            state.StartHand(dealer, stacks, holeCards, ids);
+            return state;
         }
 
-        // Splitting pot: each player is entitled to at most what they bet, from every player.
-        // Only needed at showdown, so it's computed once per hand instead of after every betting round
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private void ComputeEntitledPot(Span<double> entitledPot, Span<double> handBet, double pot, int numAllIn)
+        // state.CurrentPlayer plays bet, the value IAgent.Play returns: Game.FOLD_VALUE, state.ToCall (call, 0 = check),
+        // state.ToCall + r with r >= state.MinRaise (raise), or Game.ALL_IN_VALUE. Calling or raising with the whole stack
+        // must be Game.ALL_IN_VALUE. historyEntry: the action's history entry, as RoundPlay writes it
+        public static GameState Act(in GameState state, double bet, out int historyEntry)
         {
-            if (numAllIn == 0)
-            {
-                // If no all in, then everyone still in has the same pot
-                entitledPot.Fill(pot);
-                return;
-            }
+            GameState next = state;
+            historyEntry = next.ApplyActionOutOfLine(bet);
+            return next;
+        }
 
-            // Use the bets over the whole hand.
-            if (Vector512.IsHardwareAccelerated)
-            {
-                // All seats at once: lane i adds min(handBet[i], handBet[j]) for each j, in the same order as the
-                // scalar loop, so the sums are identical. Padding lanes are 0 and stay 0 (min(0, x) = 0)
-                Debug.Assert(handBet.Length >= SEAT_LANES && entitledPot.Length >= SEAT_LANES);
-                ref double bets = ref MemoryMarshal.GetReference(handBet);
-                var betLo = Vector512.LoadUnsafe(ref bets);
-                var betHi = Vector512.LoadUnsafe(ref bets, VECTOR_LANES);
-                var entitledLo = Vector512<double>.Zero;
-                var entitledHi = Vector512<double>.Zero;
-                for (int j = 0; j < numPlayer; j++)
-                {
-                    var bet = Vector512.Create(Unsafe.Add(ref bets, j));
-                    // vminpd: amounts are never NaN or -0, so the IEEE handling of Math.Min isn't needed
-                    entitledLo += Vector512.MinNative(betLo, bet);
-                    entitledHi += Vector512.MinNative(betHi, bet);
-                }
-                ref double dst = ref MemoryMarshal.GetReference(entitledPot);
-                entitledLo.StoreUnsafe(ref dst);
-                entitledHi.StoreUnsafe(ref dst, VECTOR_LANES);
-                return;
-            }
+        // When state.Phase is DealNextStreet: deals state.CardsToDeal cards from board[state.BoardCount..], so a full
+        // board drawn in advance can be passed at every street. Starts the next betting round
+        public static GameState DealStreet(in GameState state, ReadOnlySpan<int> board)
+        {
+            GameState next = state;
+            next.DealStreet(board);
+            return next;
+        }
 
-            for (int i = 0; i < numPlayer; i++)
+        // When state.Phase is Finished: what the pot pays each seat (one entry per seat, 0 for nothing)
+        public static void GetWinnings(in GameState state, Span<double> winnings)
+        {
+            state.GetWinnings(winnings);
+        }
+
+        // When state.Phase is Finished: each seat's PnL for the hand, the winnings minus everything it bet. Heads-up the
+        // two add up to 0, so pnl[0] is the utility of seat 0 and -pnl[0] that of seat 1
+        public static void GetHandPnL(in GameState state, Span<double> pnl)
+        {
+            state.GetWinnings(pnl);
+            for (int i = 0; i < state.NumPlayer; i++)
             {
-                double entitled = 0;
-                for (int j = 0; j < numPlayer; j++)
-                {
-                    entitled += Math.Min(handBet[i], handBet[j]);
-                }
-                entitledPot[i] = entitled;
+                pnl[i] -= state.GetBetThisHand(i);
             }
         }
 
-        public void HandleShowdown(Span<int> board,
-            Span<bool> isFold,
-            Span<double> entitledPot,
-            Span<double> handBet,
-            double pot)
-        {
-            Logger.DebugOnlyConsoleLog("Showdown");
-            int finalPot = (int) pot;
-            // PnL of each player: what they won minus what they bet over the hand
-            Span<double> pnl = stackalloc double[numPlayer];
-
-            // Table-based evaluation (Game.EvalHandRank). The board's key and mask (one vector) are computed once, and
-            // each player only adds their 2 hole cards
-            var boardKeyMask = Game.HandKeyMask(board);
-            Span<int> handRanks = stackalloc int[numPlayer];
-            Span<(int playerId, int card1, int card2)> shownHands = stackalloc (int playerId, int card1, int card2)[numPlayer];
-            int numShown = 0;
-            // Bit per seat still in the hand (not folded)
-            uint inHand = 0;
-            int card1, card2;
-            for (int i=0; i < numPlayer; i++)
-            {
-                pnl[i] = -handBet[i];
-                (card1, card2) = agents[i].GetDealCard();
-                handRanks[i] = Game.EvalHandRank(boardKeyMask + Game.HandKeyMask(card1) + Game.HandKeyMask(card2));
-                inHand |= (isFold[i] ? 0u : 1u) << i;
-                // Always written, and only kept if the player is still in, so there's no branch to mispredict
-                shownHands[numShown] = (ids[i], card1, card2);
-                numShown += isFold[i] ? 0 : 1;
-            }
-
-            // As at a real table, the hands are shown before the pot is paid, and players who folded see them too, along
-            // with the whole board, which they may not have seen through Play
-            ReadOnlySpan<int> witnessedBoard = board;
-            ReadOnlySpan<(int playerId, int card1, int card2)> witnessedHands = shownHands[..numShown];
-            for (int i = 0; i < numPlayer; i++)
-            {
-                agents[i].WitnessShowdown(witnessedBoard, witnessedHands);
-            }
-
-            // No sort: take the best hand still in, pay it, and only look further down for the side pots it isn't
-            // entitled to. Usually a single pass. Sorting all 9 hands cost about 80 ns of mispredicted branches.
-            // Entitled pot already paid out to better hands
-            double paidLevel = 0;
-            int best;
-            uint tie;
-            int seat;
-            // pot > CHIP_EPSILON to ignore any rounding errors, folded players never win
-            while (inHand != 0 && pot > CHIP_EPSILON)
-            {
-                // Iterate the set bits: tzcnt gives the lowest seat, seats & (seats - 1) clears it
-                best = -1;
-                for (uint seats = inHand; seats != 0; seats &= seats - 1)
-                {
-                    best = Math.Max(best, handRanks[BitOperations.TrailingZeroCount(seats)]);
-                }
-                tie = 0;
-                for (uint seats = inHand; seats != 0; seats &= seats - 1)
-                {
-                    seat = BitOperations.TrailingZeroCount(seats);
-                    tie |= (handRanks[seat] == best ? 1u : 0u) << seat;
-                }
-                inHand &= ~tie;
-
-                // More than one bit set: split pot
-                if ((tie & (tie - 1)) != 0)
-                {
-                    pot = PaySplit(tie, entitledPot, pnl, pot, ref paidLevel);
-                    continue;
-                }
-                seat = BitOperations.TrailingZeroCount(tie);
-                double entitled = entitledPot[seat];
-                if (entitled > paidLevel)
-                {
-                    double share = entitled - paidLevel;
-                    agents[seat].ReceiveReturn(share);
-                    pnl[seat] += share;
-                    pot -= share;
-                    paidLevel = entitled;
-                }
-            }
-
-            history.Add(EncodeHistoryShowdownBoard(board));
-            history.Add(finalPot);
-            for (int i = 0; i < numPlayer; i++)
-            {
-                Logger.DebugOnlyConsoleLog($"Player {ids[i]}" +
-                    $": Hand [{Game.CardToString(agents[i].GetDealCard().card1)}, {Game.CardToString(agents[i].GetDealCard().card2)}]" +
-                    $": Fold {isFold[i]}");
-                totalPnL[i] += pnl[i];
-                DebugOnlyLogPnL(i, pnl[i] + handBet[i], pnl[i]);
-                history.Add(EncodeHistoryShowdownPnL(ids[i], pnl[i]));
-            }
-        }
-
-        // Tied best hands (bit per seat in tie). Going through them by increasing entitled pot, each side pot slice
-        // above what was already paid is split among the tied players entitled to it. Returns the pot left
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private double PaySplit(uint tie, Span<double> entitledPot, Span<double> pnl, double pot, ref double paidLevel)
-        {
-            // Insertion sort of the tied seats by entitled pot (at most 9)
-            Span<int> order = stackalloc int[numPlayer];
-            int numTie = 0;
-            for (uint seats = tie; seats != 0; seats &= seats - 1)
-            {
-                int seat = BitOperations.TrailingZeroCount(seats);
-                int j = numTie++ - 1;
-                while (j >= 0 && entitledPot[order[j]] > entitledPot[seat])
-                {
-                    order[j + 1] = order[j];
-                    j--;
-                }
-                order[j + 1] = seat;
-            }
-
-            double entitledShare = 0;
-            double tieLevel = paidLevel;
-            double entitled;
-            for (int i = 0; i < numTie; i++)
-            {
-                // IMPORTANT: This engine doesn't give a fuck about odd chips, since too complicated for no
-                // reason. So we'll allow fractional betting and stack size.
-                entitled = entitledPot[order[i]];
-                if (entitled > tieLevel)
-                {
-                    entitledShare += (entitled - tieLevel) / (numTie - i);
-                    tieLevel = entitled;
-                }
-                if (entitledShare > 0)
-                {
-                    agents[order[i]].ReceiveReturn(entitledShare);
-                    pnl[order[i]] += entitledShare;
-                }
-            }
-            pot -= tieLevel - paidLevel;
-            paidLevel = tieLevel;
-            return pot;
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        // handBet: what each seat bet over the whole hand
-        public void HandleEarlyFinish(int winner, double pot, Span<double> handBet)
-        {
-            Logger.DebugOnlyConsoleLog($"Finished early: winner {agents[winner].GetId()}: win {pot}");
-            agents[winner].ReceiveReturn(pot);
-            // Everyone loses what they bet and the winner gets the pot: 2 vector subtracts for all seats when handBet is
-            // padded (as RoundPlay allocates it). Padding lanes are 0 and stay 0
-            if (Vector512.IsHardwareAccelerated && handBet.Length >= SEAT_LANES)
-            {
-                ref double total = ref MemoryMarshal.GetArrayDataReference(totalPnL);
-                ref double bets = ref MemoryMarshal.GetReference(handBet);
-                (Vector512.LoadUnsafe(ref total) - Vector512.LoadUnsafe(ref bets)).StoreUnsafe(ref total);
-                (Vector512.LoadUnsafe(ref total, VECTOR_LANES) - Vector512.LoadUnsafe(ref bets, VECTOR_LANES)).StoreUnsafe(ref total, VECTOR_LANES);
-            }
-            else
-            {
-                for (int i = 0; i < numPlayer; i++)
-                {
-                    totalPnL[i] -= handBet[i];
-                }
-            }
-            totalPnL[winner] += pot;
-#if DEBUG
-            for (int i = 0; i < numPlayer; i++)
-            {
-                double potWinning = i == winner ? pot : 0;
-                DebugOnlyLogPnL(i, potWinning, potWinning - handBet[i]);
-            }
-#endif
-            dealer = NextSeat(dealer);
-        }
+        // ------------------------------------------------------------------------------------------------------------
+        // One hand with the agents
+        // ------------------------------------------------------------------------------------------------------------
 
         public void RoundPlay()
         {
@@ -531,129 +229,188 @@ namespace PokerBot2
 
             // Deal card
             Logger.DebugOnlyConsoleLog("Dealing card");
-            for (int i = 0, seat = (dealer + UNDER_THE_GUN_OFFSET) % numPlayer; i < numPlayer; i++, seat = NextSeat(seat)) {
-                agents[seat].ReceiveDealCard(game.DealCard(), game.DealCard());
+            Span<int> holeCards = holeCardBuffer;
+            for (int i = 0, seat = (dealer + UNDER_THE_GUN_OFFSET) % numPlayer; i < numPlayer; i++, seat = NextSeat(seat))
+            {
+                int card1 = game.DealCard();
+                int card2 = game.DealCard();
+                holeCards[2 * seat] = card1;
+                holeCards[2 * seat + 1] = card2;
+                agents[seat].ReceiveDealCard(card1, card2);
             }
 
+            Span<double> stacks = stackBuffer;
             for (int i = 0; i < numPlayer; i++)
             {
                 ids[i] = agents[i].GetId();
-                Debug.Assert(agents[i].GetStack() > 0, "Players with no chips can't be dealt in");
+                stacks[i] = agents[i].GetStack();
             }
 
-            Span<bool> isFold = stackalloc bool[numPlayer];
-            Span<double> isAllIn = stackalloc double[numPlayer]; // Stored the all-in amount
-            // Chip buffers padded to SEAT_LANES for the vector code
-            Span<double> entitledPot = stackalloc double[SEAT_LANES]; // Stored the pot entitled by each player
-            Span<double> totalBet = stackalloc double[SEAT_LANES]; // Stored the bet of each player in the current round
-            Span<double> handBet = stackalloc double[SEAT_LANES]; // Stored the bet of each player over the whole hand
-            int activePlayers = numPlayer;
-            int numAllIn = 0;
-
-            // A player who can't cover the blind posts the whole stack and is all-in
-            double smallBlindStack = agents[smallBlind].GetStack();
-            double bigBlindStack = agents[bigBlind].GetStack();
-            double smallBlindAmount = Math.Min(smallBlindStack, Game.SMALL_BLIND);
-            double bigBlindAmount = Math.Min(bigBlindStack, Game.BIG_BLIND);
-            int smallBlindAllIn = smallBlindAmount == smallBlindStack ? 1 : 0;
-            int bigBlindAllIn = bigBlindAmount == bigBlindStack ? 1 : 0;
-
-            Span<int> board = stackalloc int[Game.RIVER_BOARD_SIZE];
-            double pot = smallBlindAmount + bigBlindAmount;
-            int isFinished = NO_WINNER;
+            // The same rules as the static functions, but changed in place: copies are only needed to branch
+            GameState state = default;
+            state.StartHand(dealer, stacks[..numPlayer], holeCards[..(Game.NUM_HOLE_CARDS * numPlayer)], ids);
 
             // PRE-FLOP
             // Blinds: agents manage their own stack, so the blinds are charged as negative return
             Logger.DebugOnlyConsoleLog("Pre-flop betting");
+            double smallBlindAmount = state.GetBetThisHand(smallBlind);
+            double bigBlindAmount = state.GetBetThisHand(bigBlind);
             agents[smallBlind].ReceiveReturn(-smallBlindAmount);
             Logger.DebugOnlyConsoleLog($"Player {agents[smallBlind].GetId()}: Small blind: {smallBlindAmount}");
             agents[bigBlind].ReceiveReturn(-bigBlindAmount);
             Logger.DebugOnlyConsoleLog($"Player {agents[bigBlind].GetId()}: Big blind: {bigBlindAmount}");
-            totalBet[smallBlind] = smallBlindAmount;
-            totalBet[bigBlind] = bigBlindAmount;
-            if (smallBlindAllIn == 1)
+            history.Add(EncodeHistoryBetState(ids[smallBlind], smallBlindAmount, 0, state.IsAllIn(smallBlind) ? 1 : 0));
+            history.Add(EncodeHistoryBetState(ids[bigBlind], bigBlindAmount, 0, state.IsAllIn(bigBlind) ? 1 : 0));
+
+            // The betting rounds and the deals, with the rules inlined here, until the hand is over
+            Span<int> board = boardBuffer;
+            while (state.Phase != HandPhase.Finished)
             {
-                isAllIn[smallBlind] = smallBlindAmount;
-                numAllIn++;
+                if (state.Phase == HandPhase.PlayerToAct)
+                {
+                    PlayTurn(ref state, board);
+                }
+                else
+                {
+                    DealNextStreet(ref state, board);
+                }
             }
-            if (bigBlindAllIn == 1)
+
+            if (state.Winner >= 0)
             {
-                isAllIn[bigBlind] = bigBlindAmount;
-                numAllIn++;
+                HandleEarlyFinish(in state);
             }
-            history.Add(EncodeHistoryBetState(ids[smallBlind], smallBlindAmount, 0, smallBlindAllIn));
-            history.Add(EncodeHistoryBetState(ids[bigBlind], bigBlindAmount, 0, bigBlindAllIn));
-
-            // Bet
-            (pot, activePlayers, numAllIn, isFinished) = RoundBet(isFold, isAllIn, totalBet, handBet, board,
-                Game.PREFLOP_BOARD_SIZE, pot, activePlayers, numAllIn, bigBlindAmount, NextSeat(bigBlind), bigBlindAmount - smallBlindAmount);
-
-            if (isFinished != NO_WINNER) {
-                HandleEarlyFinish(isFinished, pot, handBet);
-                return;
-            }
-
-            // FLOP
-            // Deal
-            board[0] = game.DealCard();
-            board[1] = game.DealCard();
-            board[2] = game.DealCard();
-            Logger.DebugOnlyConsoleLog($"Flop betting: " +
-                $"Board = [{Game.CardToString(board[0])}, {Game.CardToString(board[1])}, {Game.CardToString(board[2])}]");
-            history.Add(EncodeHistoryDealState());
-
-            // Bet
-            totalBet.Clear();
-            (pot, activePlayers, numAllIn, isFinished) = RoundBet(isFold, isAllIn, totalBet, handBet, board,
-                Game.FLOP_BOARD_SIZE, pot, activePlayers, numAllIn, 0, NextSeat(dealer), Game.BIG_BLIND);
-
-            if (isFinished != NO_WINNER)
+            else
             {
-                HandleEarlyFinish(isFinished, pot, handBet);
-                return;
+                HandleShowdown(in state);
             }
-
-            // TURN
-            // Deal
-            board[3] = game.DealCard();
-            Logger.DebugOnlyConsoleLog($"Turn betting: " +
-                $"Board = [{Game.CardToString(board[0])}, {Game.CardToString(board[1])}, {Game.CardToString(board[2])}, {Game.CardToString(board[3])}]");
-            history.Add(EncodeHistoryDealState());
-
-            // Bet
-            totalBet.Clear();
-            (pot, activePlayers, numAllIn, isFinished) = RoundBet(isFold, isAllIn, totalBet, handBet, board,
-                Game.TURN_BOARD_SIZE, pot, activePlayers, numAllIn, 0, NextSeat(dealer), Game.BIG_BLIND);
-
-            if (isFinished != NO_WINNER)
-            {
-                HandleEarlyFinish(isFinished, pot, handBet);
-                return;
-            }
-
-            // RIVER
-            // Deal
-            board[4] = game.DealCard();
-            Logger.DebugOnlyConsoleLog($"River betting: " +
-                $"Board = [{Game.CardToString(board[0])}, {Game.CardToString(board[1])}, " +
-                $"{Game.CardToString(board[2])}, {Game.CardToString(board[3])}, " +
-                $"{Game.CardToString(board[4])}]");
-            history.Add(EncodeHistoryDealState());
-
-            // Bet
-            totalBet.Clear();
-            (pot, activePlayers, numAllIn, isFinished) = RoundBet(isFold, isAllIn, totalBet, handBet, board,
-                Game.RIVER_BOARD_SIZE, pot, activePlayers, numAllIn, 0, NextSeat(dealer), Game.BIG_BLIND);
-
-            if (isFinished != NO_WINNER)
-            {
-                HandleEarlyFinish(isFinished, pot, handBet);
-                return;
-            }
-
-            ComputeEntitledPot(entitledPot, handBet, pot, numAllIn);
-            HandleShowdown(board, isFold, entitledPot, handBet, pot);
             dealer = NextSeat(dealer);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void PlayTurn(ref GameState state, Span<int> board)
+        {
+            int seat = state.CurrentPlayer;
+            IAgent agent = agents[seat];
+            double pot = state.Pot;
+            double toCall = state.ToCall;
+            double bet = agent.Play(history, board[..state.BoardCount], toCall, state.MinRaise, pot);
+            if (bet == Game.FOLD_VALUE)
+            {
+                Logger.DebugOnlyConsoleLog($"Player {agent.GetId()}: Fold: Pot {pot}");
+            }
+            else if (bet == Game.ALL_IN_VALUE)
+            {
+                // The arena counts the chips itself: AllIn only tells the agent to empty its stack
+                double allIn = agent.AllIn();
+                Debug.Assert(Math.Abs(allIn - state.GetStack(seat)) <= CHIP_EPSILON,
+                    "AllIn returned a different stack than the chips the arena counted");
+                Logger.DebugOnlyConsoleLog($"Player {agent.GetId()}: All-In {allIn}: Pot {pot}");
+            }
+            else if (bet > toCall)
+            {
+                Logger.DebugOnlyConsoleLog($"Player {agent.GetId()}: Raise {bet}: Pot {pot}");
+            }
+            else
+            {
+                Logger.DebugOnlyConsoleLog($"Player {agent.GetId()}: Call {bet}: Pot {pot}");
+            }
+            history.Add(state.ApplyAction(bet));
+            // Play must subtract what it bets: the game would go on with a stack the agent doesn't have
+            Debug.Assert(Math.Abs(agent.GetStack() - state.GetStack(seat)) <= CHIP_EPSILON,
+                "The agent's stack doesn't match the chips the arena counted");
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void DealNextStreet(ref GameState state, Span<int> board)
+        {
+            int next = state.BoardCount + state.CardsToDeal;
+            for (int i = state.BoardCount; i < next; i++)
+            {
+                board[i] = game.DealCard();
+            }
+            DebugOnlyLogStreet(board[..next]);
+            history.Add(EncodeHistoryDealState());
+            state.DealStreet(board);
+        }
+
+        // Everyone else folded: the winner takes the pot, and doesn't show
+        private void HandleEarlyFinish(in GameState state)
+        {
+            int winner = state.Winner;
+            double pot = state.Pot;
+            Logger.DebugOnlyConsoleLog($"Finished early: winner {agents[winner].GetId()}: win {pot}");
+            agents[winner].ReceiveReturn(pot);
+            // Everyone loses what they bet and the winner gets the pot. totalPnL -= bets for seats 0-7 in one vector
+            // subtraction (the same lane-wise subtractions as a loop), then seat 8. Seats past numPlayer bet 0
+            ReadOnlySpan<double> bets = state.HandBets;
+            GameState.AddSeats(ref totalPnL[0], ref MemoryMarshal.GetReference(bets), subtract: true);
+            for (int i = GameState.VECTOR_LANES; i < Game.MAX_PLAYERS; i++)
+            {
+                totalPnL[i] -= bets[i];
+            }
+            totalPnL[winner] += pot;
+#if DEBUG
+            for (int i = 0; i < numPlayer; i++)
+            {
+                double potWinning = i == winner ? pot : 0;
+                DebugOnlyLogPnL(i, potWinning, potWinning - state.GetBetThisHand(i));
+            }
+#endif
+        }
+
+        // The hands still in are shown to every agent, then the pot is paid (GameState.GetWinnings) and written to the
+        // history. Internal so the tests can call it with GameState.AtShowdown
+        internal void HandleShowdown(in GameState state)
+        {
+            Logger.DebugOnlyConsoleLog("Showdown");
+            Span<double> winnings = winningBuffer;
+            state.GetWinnings(winnings);
+
+            Span<int> board = boardBuffer;
+            for (int i = 0; i < Game.RIVER_BOARD_SIZE; i++)
+            {
+                board[i] = state.GetBoardCard(i);
+            }
+            Span<(int playerId, int card1, int card2)> shownHands = shownHandBuffer;
+            int numShown = 0;
+            for (int i = 0; i < numPlayer; i++)
+            {
+                var (card1, card2) = state.GetHoleCards(i);
+                // Always written, and only kept if the player is still in, so there's no branch to mispredict
+                shownHands[numShown] = (state.GetId(i), card1, card2);
+                numShown += state.IsFolded(i) ? 0 : 1;
+            }
+
+            // As at a real table, the hands are shown before the pot is paid, and players who folded see them too, along
+            // with the whole board, which they may not have seen through Play
+            ReadOnlySpan<int> witnessedBoard = board;
+            ReadOnlySpan<(int playerId, int card1, int card2)> witnessedHands = shownHands[..numShown];
+            for (int i = 0; i < numPlayer; i++)
+            {
+                agents[i].WitnessShowdown(witnessedBoard, witnessedHands);
+            }
+
+            for (int i = 0; i < numPlayer; i++)
+            {
+                if (winnings[i] > 0)
+                {
+                    agents[i].ReceiveReturn(winnings[i]);
+                }
+            }
+
+            history.Add(EncodeHistoryShowdownBoard(board));
+            history.Add((int) state.Pot);
+            for (int i = 0; i < numPlayer; i++)
+            {
+                Logger.DebugOnlyConsoleLog($"Player {state.GetId(i)}" +
+                    $": Hand [{Game.CardToString(state.GetHoleCards(i).card1)}, {Game.CardToString(state.GetHoleCards(i).card2)}]" +
+                    $": Fold {state.IsFolded(i)}");
+                double pnl = winnings[i] - state.GetBetThisHand(i);
+                totalPnL[i] += pnl;
+                DebugOnlyLogPnL(i, winnings[i], pnl);
+                history.Add(EncodeHistoryShowdownPnL(state.GetId(i), pnl));
+            }
         }
     }
 }
