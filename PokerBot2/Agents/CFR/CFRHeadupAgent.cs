@@ -2,6 +2,16 @@
 
 namespace PokerBot2.Agents.CFR
 {
+    public readonly struct CFRAgentState
+    {
+        public double stack { get; init; }
+        public int raiseCount { get; init; }
+        public int lowCard { get; init; }
+
+        public int highCard { get; init; }
+
+    }
+
     internal class CFRHeadupAgent : IAgent
     {
         // This agent has 3 actions:
@@ -10,12 +20,6 @@ namespace PokerBot2.Agents.CFR
         // 3. Raise: Pot 2 times, then 3rd time is auto all-in
 
         // Functional style is used with an internal game state to allow for usage in training
-        public readonly struct CFRAgentState
-        {
-            public double stack { get; init; }
-            public int raiseCount { get; init; }
-        }
-
         public static ((PlayType type, double amount), CFRAgentState) Fold(CFRAgentState agentState)
         {
             return ((PlayType.Fold, 0), agentState);
@@ -23,30 +27,31 @@ namespace PokerBot2.Agents.CFR
 
         public static ((PlayType type, double amount), CFRAgentState) Call(CFRAgentState agentState, GameState gameState)
         {
-            return ((PlayType.Call, gameState.ToCall), new CFRAgentState
+            agentState = agentState with
             {
-                stack = agentState.stack - gameState.ToCall,
-                raiseCount = agentState.raiseCount
-            });
+                stack = agentState.stack - gameState.ToCall
+            };
+            return ((PlayType.Call, gameState.ToCall), agentState);
         }
 
         public static ((PlayType type, double amount), CFRAgentState) Raise(CFRAgentState agentState, GameState gameState)
         {
             if (agentState.raiseCount == 2)
             {
-                // All-in: the whole stack goes in at once
-                return ((PlayType.AllIn, agentState.stack), new CFRAgentState
+                agentState = agentState with
                 {
-                    stack = 0,
-                    raiseCount = agentState.raiseCount
-                });
+                    stack = 0
+                };
+                // All-in: the whole stack goes in at once
+                return ((PlayType.AllIn, agentState.stack), agentState);
             }
 
-            return ((PlayType.Raise, gameState.Pot), new CFRAgentState
+            agentState = agentState with
             {
                 stack = agentState.stack - gameState.Pot,
                 raiseCount = agentState.raiseCount + 1
-            });
+            };
+            return ((PlayType.Raise, gameState.Pot), agentState);
         }
 
         // The 1-time agent implementation

@@ -10,6 +10,6 @@
 
     internal static class ActionSet
     {
-        const int NUM_ACTIONS = (int) Action.NUM_ACTIONS; // last value trick to get enum length in compile time 
+        public const int NUM_ACTIONS = (int) Action.NUM_ACTIONS; // last value trick to get enum length in compile time 
     }
 }

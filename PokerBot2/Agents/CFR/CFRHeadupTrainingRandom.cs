@@ -1,4 +1,6 @@
-﻿using System.Runtime.CompilerServices;
+﻿using PokerBot2.Agents.CFR.Definitions;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace PokerBot2.Agents.CFR
 {
@@ -52,32 +54,61 @@ namespace PokerBot2.Agents.CFR
             return (historyNode & DEALER_MASK) == 0;
         }
 
+        public static double[] GetOrAddUniformDefault(Dictionary<int, double[]> curStrategy, int infosetHash)
+        {
+            ref var strategy = ref CollectionsMarshal.GetValueRefOrAddDefault(curStrategy, infosetHash, out var exists);
+            if (!exists)
+            {
+                strategy = new double[ActionSet.NUM_ACTIONS];
+                Array.Fill(strategy, 1.0/ActionSet.NUM_ACTIONS);
+            }
+
+            return strategy!;
+        }
 
         // Pre-select all the random dealt card, and player hands
+        // cfrProb1 = counter-factual probability for player 1
+        // = probability of reaching this node, assuming
+        // all of player2's action has probabilty 1
         public static double CFR(
-            List<int> history, 
-            Span<int> board, 
-            (int, int) player1Hand, (int, int) player2Hand, 
+            List<int> history,
+            ReadOnlySpan<int> board,
             GameState gameState,
+            CFRAgentState agentState1,
+            CFRAgentState agentState2,
             Dictionary<int, double[]> curStrategy,
             double cfProb1, double cfProb2)
         {
-            // Terminal and chance node will be handled at the end
-            if (IsChanceNode(history[^1])) // chance node, so dealer turn
+            if (gameState.Phase == HandPhase.DealNextStreet) // chance node, so dealer turn
             {
                 // Deals the next street from the pre-selected board: 0 -> 3, 3 -> 4, 4 -> 5 cards,
                 // and starts its betting round with both players
                 gameState = Arena.DealStreet(in gameState, board);
             }
-
-            int expectedUtil, utilFold, utilCall, utilRaise;
-            // Iterate through the set of action for 2 players
-            // Fold action
-            if (gameState.CurrentPlayer == 0)
+            else if (gameState.Phase == HandPhase.Finished)
             {
-
+                Span<double> pnl = stackalloc double[2];
+                Arena.GetHandPnL(in gameState, pnl);
+                return pnl[0];
             }
 
+            // Iterate through the set of action for 2 players.
+            double expectedUtil, utilFold, utilCall, utilRaise;
+            int infosetHash;
+            // Fold action:
+            GameState foldGameState = Arena.Act(in gameState, PlayType.Fold, 0, out var historyFoldEntry);
+            if (gameState.CurrentPlayer == 0)
+            {
+                infosetHash = InformationSet.GetHash(history, board, gameState.BoardCount, 
+                    agentState1.lowCard, agentState1.highCard);
+                agentState1 = CFRHeadupAgent.Fold(agentState1).Item2;
+                history.Add(historyFoldEntry);
+                utilFold = CFR(history, board, 
+                    gameState, agentState1, agentState2, 
+                    curStrategy,
+                    cfProb1 * GetOrAddUniformDefault(curStrategy, infosetHash)[(int) Definitions.Action.FOLD],
+                    cfProb2);
+            }
 
             return 0;
         }

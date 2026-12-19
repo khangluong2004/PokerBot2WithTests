@@ -11,5 +11,7 @@
         Raise,
         // amount = the whole stack, which the player sets to 0 before returning
         AllIn,
+
+        PlayTypeSize
     }
 }
