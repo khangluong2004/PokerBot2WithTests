@@ -59,7 +59,7 @@ namespace PokerBot2.Agents.CFR
         public CFRHeadupAgent(int id)
         {
             this.id = id;
-            agentState.stack = Game.STACK;
+            agentState = new CFRAgentState { stack = Game.STACK };
         }
         public (int card1, int card2) GetDealCard()
         {
@@ -73,7 +73,7 @@ namespace PokerBot2.Agents.CFR
 
         public double GetStack()
         {
-            return stack;
+            return agentState.stack;
         }
 
         public (PlayType type, double amount) Play(IList<int> history, Span<int> board, double toCall, double minRaise, double pot)
@@ -94,7 +94,11 @@ namespace PokerBot2.Agents.CFR
 
         public void ReceiveReturn(double money)
         {
-            stack += money;
+            agentState = new CFRAgentState
+            {
+                stack = agentState.stack + money,
+                raiseCount = agentState.raiseCount
+            };
         }
 
         public void Reset(int playerId, int position)

@@ -11,6 +11,7 @@ namespace PokerBot2.Agents.CFR
             Dictionary<int, double[]> cumStrategy = new();
             Dictionary<int, double[]> curStrategy = new();
 
+            throw new NotImplementedException();
         }
 
         // history encoding:
@@ -53,7 +54,6 @@ namespace PokerBot2.Agents.CFR
 
 
         // Pre-select all the random dealt card, and player hands
-        private static int[] nextCurBoardCard = { 3, -1, -1, 4, 5 };
         public static double CFR(
             List<int> history, 
             Span<int> board, 
@@ -65,16 +65,15 @@ namespace PokerBot2.Agents.CFR
             // Terminal and chance node will be handled at the end
             if (IsChanceNode(history[^1])) // chance node, so dealer turn
             {
-                // Need to update curBoardCard:
-                // 0 -> 3, 3 -> 4, 4 -> 5 
-                curBoardCard = nextCurBoardCard[curBoardCard];
-                activePlayers = 2;
+                // Deals the next street from the pre-selected board: 0 -> 3, 3 -> 4, 4 -> 5 cards,
+                // and starts its betting round with both players
+                gameState = Arena.DealStreet(in gameState, board);
             }
 
             int expectedUtil, utilFold, utilCall, utilRaise;
             // Iterate through the set of action for 2 players
             // Fold action
-            if (curPlayer == 0)
+            if (gameState.CurrentPlayer == 0)
             {
 
             }
