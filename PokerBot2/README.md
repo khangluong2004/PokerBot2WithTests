@@ -42,19 +42,20 @@ A fast No-Limit Texas Hold'em engine for training poker bots in house. It deals 
 ## Agent contract (`IAgent`)
 
 ```csharp
-double Play(IList<int> history, Span<int> board, double toCall, double minRaise, double pot);
+(PlayType type, double amount) Play(IList<int> history, Span<int> board, double toCall, double minRaise, double pot);
 ```
 
 | Return | Meaning |
 |---|---|
-| `Game.FOLD_VALUE` | Fold |
-| `toCall` | Call (`0` = check) |
-| `toCall + r`, with `r >= minRaise` | Raise by `r` |
-| `Game.ALL_IN_VALUE` | All-in: the arena then calls `AllIn()`, which returns the whole stack and sets it to 0 |
+| `(PlayType.Fold, 0)` | Fold |
+| `(PlayType.Call, toCall)` | Call (`toCall = 0` is a check) |
+| `(PlayType.Raise, toCall + r)`, with `r >= minRaise` | Raise by `r` |
+| `(PlayType.AllIn, stack)` | All-in: the whole stack, which `Play` sets to 0 before returning |
 
-- `toCall` is the exact number of chips needed to call, and `minRaise` is the minimum extra on top. `minRaise` is `+∞` when the player may not raise, i.e. a short all-in didn't reopen betting. To call, return `toCall` itself (not a recomputed amount): the arena compares the return value against it exactly. `pot` is every chip put in so far this hand, blinds included, before this action.
-- **Agents manage their own stack.** `Play` must subtract whatever it returns (fold and all-in excepted). The arena charges blinds with `ReceiveReturn(-blind)` and pays winnings with `ReceiveReturn(amount)`.
-- The arena reads every agent's `GetStack()` once at the start of every hand, after `Reset` and the deal, and counts the chips itself from there. An all-in puts in the stack the arena counted: `AllIn()` still has to empty the agent's stack and return it, and the two must match.
+- `toCall` is the exact number of chips needed to call, and `minRaise` is the minimum extra on top. `minRaise` is `+∞` when the player may not raise, i.e. a short all-in didn't reopen betting. `pot` is every chip put in so far this hand, blinds included, before this action.
+- **Agents manage their own stack.** `Play` takes what it puts in off its stack before returning: the amount for a call or a raise, and everything for an all-in. The arena charges blinds with `ReceiveReturn(-blind)` and pays winnings with `ReceiveReturn(amount)`.
+- The arena decides what happened from the `PlayType`, not from the amount. A call puts in the arena's own exact `toCall`, so return `toCall` itself rather than a recomputed amount, or your stack drifts from the arena's count.
+- The arena reads every agent's `GetStack()` once at the start of every hand, after `Reset` and the deal, and counts the chips itself from there. An all-in puts in the stack the arena counted, which must be the amount `Play` returned.
 - `Reset(playerId, position)` is called on every agent at the start of every hand, before the cards are dealt. `position` counts seats from the dealer: 0 is the dealer, 1 the seat to its left, and so on. Heads-up the dealer posts the small blind, so there 1 is the big blind. `HumanPlayer`, `EVPlayer` and `RandomPlayer` set their stack back to `Game.STACK` in it, as in a cash game where everyone rebuys, so every hand starts from 2,500 chips.
 - `GetDealCard()` returns the hole cards from `ReceiveDealCard`. `GetId()` must be unique per player and fit in 4 bits (`0..15`, and not `11`, see the history encoding). The arena reads the ids when it's created and again at the start of every hand.
 - `WitnessShowdown(board, shownHands)` is called on every agent at a showdown, before the pot is paid, including agents that folded. `board` is all 5 cards: an agent that folded, or stopped being asked to act because of all-ins, hasn't seen them all through `Play`. `shownHands` holds `(playerId, card1, card2)` for each player still in the hand, in seat order. As at a real table, folded hands stay hidden, and a hand won because everyone else folded shows nothing. The spans only live for the call, so copy what you want to keep.
@@ -65,10 +66,10 @@ double Play(IList<int> history, Span<int> board, double toCall, double minRaise,
 
 The engine trusts the agents, so these checks cost nothing in Release builds:
 - A bet is never more than the stack.
-- Betting the whole stack is declared as `ALL_IN_VALUE`, never as a call or raise that leaves 0 chips.
-- A call matches `toCall` exactly, and a raise is at least `minRaise` (within `1e-9` chips, see [floating point](#floating-point)).
+- Betting the whole stack is declared as `PlayType.AllIn`, never as a call or raise that leaves 0 chips.
+- A call's amount is `toCall`, and a raise's is at least `toCall + minRaise` (both within `1e-9` chips, see [floating point](#floating-point)).
 - An agent never raises when `minRaise` is `+∞`.
-- After each action, the agent's `GetStack()` matches the chips the arena counted, and `AllIn()` returns that stack. This is the only check that reads the stack after every action.
+- After each action, the agent's `GetStack()` matches the chips the arena counted, and an all-in's amount is that stack. This is the only check that reads the stack after every action.
 - Every seated player has more than 0 chips when a hand starts. Remove or top up busted players between hands.
 
 Run training at least once in Debug, so a misbehaving agent fails an assert instead of silently corrupting the game.
@@ -693,7 +694,7 @@ On fixed boards the gap is small. Each hand costs Two Plus Two 2 lookups instead
 | Function | What it does |
 |---|---|
 | `Arena.NewHand(dealer, stacks, holeCards, ids = default)` | A new hand with the blinds posted. `stacks`: the chips of each seat (2 to 9 seats). `holeCards`: 2 per seat, seat 0's cards first. `ids`: the player id of each seat in the history entries, 0, 1, 2… if left out |
-| `Arena.Act(in state, bet, out historyEntry)` | `state.CurrentPlayer` plays `bet`, with the values `Play` returns: `Game.FOLD_VALUE`, `state.ToCall` (call, 0 = check), `state.ToCall + r` with `r >= state.MinRaise` (raise), or `Game.ALL_IN_VALUE`. Calling or raising with the whole stack must be `Game.ALL_IN_VALUE`. `historyEntry` is the entry `RoundPlay` would write |
+| `Arena.Act(in state, type, amount, out historyEntry)` | `state.CurrentPlayer` plays what `Play` would return: `(PlayType.Fold, 0)`, `(PlayType.Call, state.ToCall)` (0 = check), `(PlayType.Raise, state.ToCall + r)` with `r >= state.MinRaise`, or `(PlayType.AllIn, state.GetStack(state.CurrentPlayer))`. Calling or raising with the whole stack must be `PlayType.AllIn`. `historyEntry` is the entry `RoundPlay` would write |
 | `Arena.DealStreet(in state, board)` | Deals the next street from `board[state.BoardCount..]`, so a board drawn in advance can be passed at every street, and starts its betting round |
 | `Arena.GetHandPnL(in state, pnl)` | Once the hand is over, each seat's PnL: what the pot paid it minus everything it bet. Heads-up, `pnl[1] == -pnl[0]` |
 | `Arena.GetWinnings(in state, winnings)` | Once the hand is over, what the pot pays each seat |
@@ -718,9 +719,11 @@ double Walk(in GameState s, int[] board)
         return Walk(Arena.DealStreet(in s, board), board);
     }
     double stack = s.GetStack(s.CurrentPlayer);
-    double call = s.ToCall >= stack ? Game.ALL_IN_VALUE : s.ToCall;
-    GameState called = Arena.Act(in s, call, out int entry);    // s is unchanged
-    // ...fold (if s.ToCall > 0), and raise if s.MinRaise is finite: s.ToCall + r < stack, or Game.ALL_IN_VALUE
+    // Call, or all-in when the call takes the whole stack
+    var (type, amount) = s.ToCall >= stack ? (PlayType.AllIn, stack) : (PlayType.Call, s.ToCall);
+    GameState called = Arena.Act(in s, type, amount, out int entry);    // s is unchanged
+    // ...fold if s.ToCall > 0: (PlayType.Fold, 0). Raise if s.MinRaise is finite: (PlayType.Raise, s.ToCall + r)
+    // with r >= s.MinRaise, or (PlayType.AllIn, stack) once that reaches the stack
 }
 ```
 
@@ -736,7 +739,7 @@ double Walk(in GameState s, int[] board)
 
 What the betting loop avoids, and why:
 - **No integer division**: the next seat is `seat + 1 == numPlayer ? 0 : seat + 1` instead of `(seat + 1) % numPlayer`. A division is 10+ cycles, and the loop moves to the next seat on every action.
-- **No interface calls for bookkeeping**: agents are kept in an `IAgent[]` and the history in a `List<int>` (not `IList<>`), and player ids are cached in an `int[]`. Only the real agent calls (`Play`, `AllIn`, `ReceiveDealCard`, `GetDealCard`, `ReceiveReturn`, `WitnessShowdown`) go through the interface.
+- **No interface calls for bookkeeping**: agents are kept in an `IAgent[]` and the history in a `List<int>` (not `IList<>`), and player ids are cached in an `int[]`. Only the real agent calls (`Play`, `ReceiveDealCard`, `GetDealCard`, `ReceiveReturn`, `WitnessShowdown`, and `GetStack` and `GetId` once per hand) go through the interface.
 - **No `stackalloc` where the agents are called** (`RoundPlay`, `HandleShowdown`): the JIT compiles a method with `stackalloc` straight to full optimization, without the dynamic PGO that devirtualizes and inlines the agent calls. That was most of why the first version of the `GameState` arena, with the betting loop moved into `RoundPlay`, took 30–37% longer than the code before at 6–9 players.
 - **The rules are inlined into the betting loop** (`ApplyAction`, `FindPlayerToAct`, `EndRound`): about 11% less time per hand at 9 players. The static `Act` calls an out-of-line copy (`ApplyActionOutOfLine`) instead: inlined there, each step took 10 ns instead of 6.
 - **The showdown is out of `GetWinnings`** (`PayShowdown`), so a hand won by a fold doesn't pay for its `stackalloc` buffers: 11 → 3 ns per `GetHandPnL` heads-up.
@@ -766,7 +769,7 @@ The vector code does the same additions in the same order as the scalar code, so
 ### Floating point
 
 Amounts become fractional after split pots, so the arena never recomputes a number the agent already used:
-- **Call or raise** is decided by comparing the return value with the exact `toCall` it passed (`bet > toCall`). Recomputing `totalBet + bet > maxBet` could round a call 1 ulp above `maxBet` and turn it into a raise that reopens the betting.
+- **Call or raise** is the `PlayType` the agent returns, and a call puts in the arena's own `toCall`. No amount comparison decides it: before `PlayType`, the arena compared the return value with the exact `toCall` (`bet > toCall`), because recomputing `totalBet + bet > maxBet` could round a call 1 ulp above `maxBet` and turn it into a raise that reopens the betting.
 - **Minimum raise** is checked with a tolerance of `CHIP_EPSILON = 1e-9` chips: an exact `toCall + minRaise` can round 1 ulp below the minimum. The same tolerance stops the showdown payout loop.
 
 `RoundPlay_ShouldAcceptExactMinRaise_WithFractionalAmounts` replays the two seeds that hit this before the fix.
@@ -881,6 +884,35 @@ What the measurements say:
 - Hands that end because everyone else folded don't write showdown entries.
 
 ## Changelog
+
+### 2026-12-19: `IAgent.Play` returns `(PlayType, amount)`
+
+API changes:
+- **`IAgent.Play` returns `(PlayType type, double amount)`**: `(Fold, 0)`, `(Call, toCall)`, `(Raise, toCall + r)` or `(AllIn, stack)`. An all-in empties the agent's stack inside `Play` and returns it, so `IAgent.AllIn()` is gone, and so are `Game.FOLD_VALUE` and `Game.ALL_IN_VALUE`. See the [agent contract](#agent-contract-iagent).
+- `HumanPlayer`, `EVPlayer`, `EVPlayerTuned` and `RandomPlayer` return the new type, and so do `CFRHeadupAgent.Play`, `Fold`, `Call` and `Raise`. `Raise` returns `(AllIn, stack)` with its stack set to 0 on the 3rd raise.
+- `Arena.Act(in state, type, amount, out historyEntry)` takes the same type and amount.
+- The arena takes call or raise from the type instead of comparing the amount with `toCall`. A call puts in the arena's exact `toCall`, and Debug builds check that the agent's amount is within `1e-9` of it.
+
+Results are unchanged: 200,000 seeded hands at each table size from 2 to 9 players replay identically against the code before (history, stacks, PnL totals and every agent call), in Release and Debug, and without AVX-512.
+
+**Tuple or a packed double.** The alternative was to pack the play into the one `double` that `Play` returned: NaN for a fold, the negative stack for an all-in, and a call or a raise told apart by comparing with `toCall`, as before. Putting a type byte into the double's own bytes instead would cost bits of the amount, which can be fractional after split pots. Best of 3 processes × 5 runs of 1M hands, JIT, AVX-512, the 12 rows in one process in this order; "mixed" folds 25%, goes all-in 3% and raises the pot 15% of the time; "mixed, 4 types" seats 4 agent classes with the same code in turn, so `Play` is a real interface call:
+
+| Agents | Players | Before (ns/hand) | Tuple | Packed double |
+|---|---|---|---|---|
+| Always call | 2 | 106 | 106 | 105 |
+| Always call | 6 | 217 | 208 | 206 |
+| Always call | 9 | 297 | 288 | 287 |
+| Always fold | 2 | 35 | 36 | 33 |
+| Always fold | 6 | 67 | 69 | 69 |
+| Always fold | 9 | 93 | 98 | 93 |
+| Mixed | 2 | 94 | 94 | 92 |
+| Mixed | 6 | 315 | 312 | 310 |
+| Mixed | 9 | 434 | 429 | 428 |
+| Mixed, 4 types | 2 | 112 | 111 | 109 |
+| Mixed, 4 types | 6 | 374 | 365 | 366 |
+| Mixed, 4 types | 9 | 522 | 508 | 513 |
+
+The two are within 1–3% of each other in most rows, and which one leads changes from row to row, so the tuple stayed: it says what the player does instead of encoding it. The packed double leads by 2–5 ns in a few rows (heads-up with `Play` a real call, 9 players all folding), which fits a 16-byte tuple coming back through memory on Windows x64 rather than in a register. A rerun of the always-fold rows and of the heads-up 4-type row (6 more processes each) gave the same picture. Against the code before, both encodings take up to 7% longer in hands where 6 to 9 players fold (under 1 ns per fold), and the other rows are the same or up to 4% faster.
 
 ### 2026-12-19
 
