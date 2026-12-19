@@ -4,6 +4,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using PokerBot2.Agents;
 using PokerBot2.GameSpace;
 
 namespace PokerBot2
@@ -163,26 +164,28 @@ namespace PokerBot2
             StartRound(NextSeat(bigBlind));
         }
 
-        // One action by CurrentPlayer, the same value IAgent.Play returns: Game.FOLD_VALUE, toCall (a call, 0 = check),
-        // toCall + r with r >= MinRaise (a raise), or Game.ALL_IN_VALUE (the whole stack). Moves on to the next player to
-        // act, or ends the betting round. Returns the history entry of the action (see "History encoding" in the README)
+        // One action by CurrentPlayer, as IAgent.Play returns it: (Fold, ignored), (Call, ToCall) (0 = check),
+        // (Raise, ToCall + r) with r >= MinRaise, or (AllIn, the whole stack). Moves on to the next player to act, or
+        // ends the betting round. Returns the history entry of the action (see "History encoding" in the README)
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal int ApplyAction(double bet)
+        internal int ApplyAction(PlayType type, double amount)
         {
             Debug.Assert(phase == HandPhase.PlayerToAct, "No player has to act");
             int cur = curPlayer;
             uint bit = 1u << cur;
-            // The same expression as ToCall, so a call that returns ToCall compares exactly equal
+            // The same expression as ToCall
             double toCall = maxBet - roundBet[cur];
             int entry;
-            if (bet == Game.FOLD_VALUE)
+            if (type == PlayType.Fold)
             {
                 folded |= bit;
                 entry = Arena.EncodeHistoryBetState(ids[cur], 0, 1, 0);
             }
-            else if (bet == Game.ALL_IN_VALUE)
+            else if (type == PlayType.AllIn)
             {
-                double amount = stack[cur];
+                // The chips counted here, which the player must have returned
+                Debug.Assert(Math.Abs(amount - stack[cur]) <= Arena.CHIP_EPSILON, "An all-in puts in the whole stack");
+                amount = stack[cur];
                 stack[cur] = 0;
                 allIn |= bit;
                 pot += amount;
@@ -210,17 +213,15 @@ namespace PokerBot2
                     maxBet = roundBet[cur];
                 }
             }
-            // Compare with the exact toCall: recomputing roundBet + bet > maxBet can round a call 1 ulp above maxBet
-            // once amounts are fractional, and turn it into a raise
-            else if (bet > toCall)
+            else if (type == PlayType.Raise)
             {
                 Debug.Assert((canRaise & bit) != 0, "Betting not re-opened, can only call or fold");
                 // toCall + minRaise can round 1 ulp below the min raise with fractional amounts
-                Debug.Assert(bet - toCall >= prevRaise - Arena.CHIP_EPSILON, "Need to raise minimum prev raise");
-                Debug.Assert(bet < stack[cur], "Betting the whole stack (or more) must be declared as all-in");
-                stack[cur] -= bet;
-                pot += bet;
-                roundBet[cur] += bet;
+                Debug.Assert(amount - toCall >= prevRaise - Arena.CHIP_EPSILON, "Need to raise minimum prev raise");
+                Debug.Assert(amount < stack[cur], "Betting the whole stack (or more) must be declared as all-in");
+                stack[cur] -= amount;
+                pot += amount;
+                roundBet[cur] += amount;
                 prevRaise = roundBet[cur] - maxBet;
                 maxBet = roundBet[cur];
                 preAllInMaxBet = maxBet;
@@ -230,11 +231,12 @@ namespace PokerBot2
             }
             else
             {
-                // Call (check if nothing to call)
-                Debug.Assert(bet == toCall, "Must fold if bet less");
-                Debug.Assert(bet < stack[cur], "Betting the whole stack (or more) must be declared as all-in");
-                stack[cur] -= bet;
-                pot += bet;
+                // Call (check if nothing to call). The exact toCall goes in, whatever rounding the player's amount has
+                Debug.Assert(type == PlayType.Call, "Unknown play type");
+                Debug.Assert(Math.Abs(amount - toCall) <= Arena.CHIP_EPSILON, "A call puts in exactly toCall");
+                Debug.Assert(toCall < stack[cur], "Betting the whole stack (or more) must be declared as all-in");
+                stack[cur] -= toCall;
+                pot += toCall;
                 // Set exactly to avoid floating point drift from maxBet
                 roundBet[cur] = maxBet;
                 entry = Arena.EncodeHistoryBetState(ids[cur], roundBet[cur], 0, 0);
@@ -256,7 +258,7 @@ namespace PokerBot2
         // ApplyAction for the static Arena.Act: inlined there, the large rules code made each copy of the state cost
         // more than the call
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal int ApplyActionOutOfLine(double bet) => ApplyAction(bet);
+        internal int ApplyActionOutOfLine(PlayType type, double amount) => ApplyAction(type, amount);
 
         // Deals the next street, when Phase is DealNextStreet, and starts its betting round. board: the board so far and
         // the new cards, which are read from board[BoardCount..BoardCount + CardsToDeal]

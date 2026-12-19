@@ -12,13 +12,11 @@ namespace PokerBot2.Agents
         public (int card1, int card2) GetDealCard();
         // toCall: exact chips needed to call. minRaise: min chips to raise on top of toCall
         // (infinity if betting is not re-opened, so only call or fold allowed).
-        // Return value: chips put in by this action, and deduct them from the stack.
-        // Game.FOLD_VALUE = fold, toCall = call (0 = check), toCall + r with r >= minRaise = raise
-        // All-in: Return Game.ALL_IN_VALUE to signal all-in. The arena will call AllIn() to retrieve the bet amount.
+        // Returns what the player does and the chips it puts in, already taken off its stack:
+        // (Fold, 0), (Call, toCall) with toCall = 0 a check, (Raise, toCall + r) with r >= minRaise,
+        // or (AllIn, the whole stack), with the stack set to 0. Calling or raising with the whole stack is an AllIn.
         // Bets can be fractional, the history only encodes the integer part.
-        public double Play(IList<int> history, Span<int> board, double toCall, double minRaise, double pot);
-        // Return the full stack (may be fractional), and reset player stack to 0
-        public double AllIn();
+        public (PlayType type, double amount) Play(IList<int> history, Span<int> board, double toCall, double minRaise, double pot);
         public int GetId();
         public double GetStack();
 

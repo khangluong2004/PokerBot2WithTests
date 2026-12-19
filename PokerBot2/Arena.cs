@@ -101,6 +101,19 @@ namespace PokerBot2
         }
 
         [Conditional("DEBUG")]
+        private static void DebugOnlyLogPlay(int playerId, PlayType type, double amount, double pot)
+        {
+            string play = type switch
+            {
+                PlayType.Fold => "Fold",
+                PlayType.Call => $"Call {amount}",
+                PlayType.Raise => $"Raise {amount}",
+                _ => $"All-In {amount}",
+            };
+            Logger.DebugOnlyConsoleLog($"Player {playerId}: {play}: Pot {pot}");
+        }
+
+        [Conditional("DEBUG")]
         private static void DebugOnlyLogStreet(ReadOnlySpan<int> board)
         {
             string street = board.Length == Game.FLOP_BOARD_SIZE ? "Flop" : board.Length == Game.TURN_BOARD_SIZE ? "Turn" : "River";
@@ -178,13 +191,14 @@ namespace PokerBot2
             return state;
         }
 
-        // state.CurrentPlayer plays bet, the value IAgent.Play returns: Game.FOLD_VALUE, state.ToCall (call, 0 = check),
-        // state.ToCall + r with r >= state.MinRaise (raise), or Game.ALL_IN_VALUE. Calling or raising with the whole stack
-        // must be Game.ALL_IN_VALUE. historyEntry: the action's history entry, as RoundPlay writes it
-        public static GameState Act(in GameState state, double bet, out int historyEntry)
+        // state.CurrentPlayer plays, as IAgent.Play returns it: (PlayType.Fold, ignored), (PlayType.Call, state.ToCall)
+        // (0 = check), (PlayType.Raise, state.ToCall + r) with r >= state.MinRaise, or (PlayType.AllIn, the player's
+        // stack, state.GetStack(state.CurrentPlayer)). Calling or raising with the whole stack must be PlayType.AllIn.
+        // historyEntry: the action's history entry, as RoundPlay writes it
+        public static GameState Act(in GameState state, PlayType type, double amount, out int historyEntry)
         {
             GameState next = state;
-            historyEntry = next.ApplyActionOutOfLine(bet);
+            historyEntry = next.ApplyActionOutOfLine(type, amount);
             return next;
         }
 
@@ -294,28 +308,9 @@ namespace PokerBot2
             IAgent agent = agents[seat];
             double pot = state.Pot;
             double toCall = state.ToCall;
-            double bet = agent.Play(history, board[..state.BoardCount], toCall, state.MinRaise, pot);
-            if (bet == Game.FOLD_VALUE)
-            {
-                Logger.DebugOnlyConsoleLog($"Player {agent.GetId()}: Fold: Pot {pot}");
-            }
-            else if (bet == Game.ALL_IN_VALUE)
-            {
-                // The arena counts the chips itself: AllIn only tells the agent to empty its stack
-                double allIn = agent.AllIn();
-                Debug.Assert(Math.Abs(allIn - state.GetStack(seat)) <= CHIP_EPSILON,
-                    "AllIn returned a different stack than the chips the arena counted");
-                Logger.DebugOnlyConsoleLog($"Player {agent.GetId()}: All-In {allIn}: Pot {pot}");
-            }
-            else if (bet > toCall)
-            {
-                Logger.DebugOnlyConsoleLog($"Player {agent.GetId()}: Raise {bet}: Pot {pot}");
-            }
-            else
-            {
-                Logger.DebugOnlyConsoleLog($"Player {agent.GetId()}: Call {bet}: Pot {pot}");
-            }
-            history.Add(state.ApplyAction(bet));
+            var (type, amount) = agent.Play(history, board[..state.BoardCount], toCall, state.MinRaise, pot);
+            DebugOnlyLogPlay(agent.GetId(), type, amount, pot);
+            history.Add(state.ApplyAction(type, amount));
             // Play must subtract what it bets: the game would go on with a stack the agent doesn't have
             Debug.Assert(Math.Abs(agent.GetStack() - state.GetStack(seat)) <= CHIP_EPSILON,
                 "The agent's stack doesn't match the chips the arena counted");

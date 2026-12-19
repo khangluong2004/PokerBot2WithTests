@@ -16,28 +16,33 @@ namespace PokerBot2.Agents.CFR
             public int raiseCount { get; init; }
         }
 
-        public static (double, CFRAgentState) Fold(CFRAgentState agentState)
+        public static ((PlayType type, double amount), CFRAgentState) Fold(CFRAgentState agentState)
         {
-            return (Game.FOLD_VALUE, agentState);
+            return ((PlayType.Fold, 0), agentState);
         }
 
-        public static (double, CFRAgentState) Call(CFRAgentState agentState, GameState gameState)
+        public static ((PlayType type, double amount), CFRAgentState) Call(CFRAgentState agentState, GameState gameState)
         {
-            return (gameState.ToCall, new CFRAgentState
+            return ((PlayType.Call, gameState.ToCall), new CFRAgentState
             {
                 stack = agentState.stack - gameState.ToCall,
                 raiseCount = agentState.raiseCount
             });
         }
 
-        public static (double, CFRAgentState) Raise(CFRAgentState agentState, GameState gameState)
+        public static ((PlayType type, double amount), CFRAgentState) Raise(CFRAgentState agentState, GameState gameState)
         {
             if (agentState.raiseCount == 2)
             {
-                return (Game.ALL_IN_VALUE, agentState);
+                // All-in: the whole stack goes in at once
+                return ((PlayType.AllIn, agentState.stack), new CFRAgentState
+                {
+                    stack = 0,
+                    raiseCount = agentState.raiseCount
+                });
             }
 
-            return (gameState.Pot, new CFRAgentState
+            return ((PlayType.Raise, gameState.Pot), new CFRAgentState
             {
                 stack = agentState.stack - gameState.Pot,
                 raiseCount = agentState.raiseCount + 1
@@ -56,13 +61,6 @@ namespace PokerBot2.Agents.CFR
             this.id = id;
             agentState.stack = Game.STACK;
         }
-        public double AllIn()
-        {
-            var allInAmount = agentState.stack;
-            a = 0;
-            return allInAmount;
-        }
-
         public (int card1, int card2) GetDealCard()
         {
             return (lowCard, highCard);
@@ -78,7 +76,7 @@ namespace PokerBot2.Agents.CFR
             return stack;
         }
 
-        public double Play(IList<int> history, Span<int> board, double toCall, double minRaise, double pot)
+        public (PlayType type, double amount) Play(IList<int> history, Span<int> board, double toCall, double minRaise, double pot)
         {
             throw new NotImplementedException();
         }

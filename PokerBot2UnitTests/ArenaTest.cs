@@ -18,7 +18,7 @@ namespace PokerBot2UnitTests
             public List<(int playerId, int card1, int card2)[]> Witnessed = [];
             public List<int[]> WitnessedBoards = [];
             public double StackAtWitness;
-            public Func<TestAgent, double, double, double> Policy = (_, _, _) => Game.FOLD_VALUE;
+            public Func<TestAgent, double, double, (PlayType type, double amount)> Policy = (_, _, _) => (PlayType.Fold, 0);
 
             public TestAgent(int id)
             {
@@ -40,22 +40,19 @@ namespace PokerBot2UnitTests
                 return Hole;
             }
 
-            public double Play(IList<int> history, Span<int> board, double toCall, double minRaise, double pot)
+            public (PlayType type, double amount) Play(IList<int> history, Span<int> board, double toCall, double minRaise, double pot)
             {
                 NumCard = board.Length;
-                double bet = Policy(this, toCall, minRaise);
-                if (bet != Game.FOLD_VALUE && bet != Game.ALL_IN_VALUE)
+                var play = Policy(this, toCall, minRaise);
+                if (play.type == PlayType.AllIn)
                 {
-                    Stack -= bet;
+                    Stack = 0;
                 }
-                return bet;
-            }
-
-            public double AllIn()
-            {
-                var allIn = Stack;
-                Stack = 0;
-                return allIn;
+                else if (play.type != PlayType.Fold)
+                {
+                    Stack -= play.amount;
+                }
+                return play;
             }
 
             public int GetId()
@@ -108,13 +105,14 @@ namespace PokerBot2UnitTests
             return GameState.AtShowdown(ids, holeCards, board, handBets, isFold, pot);
         }
 
-        private static double CallPolicy(TestAgent agent, double toCall, double minRaise)
+        // Calls, or goes all-in when the call takes the whole stack
+        private static (PlayType type, double amount) CallPolicy(TestAgent agent, double toCall, double minRaise)
         {
             if (toCall >= agent.Stack)
             {
-                return Game.ALL_IN_VALUE;
+                return (PlayType.AllIn, agent.Stack);
             }
-            return toCall;
+            return (PlayType.Call, toCall);
         }
 
         private static string CaptureConsole(Action action)
@@ -435,16 +433,16 @@ namespace PokerBot2UnitTests
                     double roll = random.NextDouble();
                     if (roll < 0.2)
                     {
-                        return Game.FOLD_VALUE;
+                        return (PlayType.Fold, 0);
                     }
                     if (roll < 0.3)
                     {
-                        return Game.ALL_IN_VALUE;
+                        return (PlayType.AllIn, a.Stack);
                     }
                     // minRaise is infinite when betting is not re-opened
                     if (roll < 0.5 && raiseBet < a.Stack)
                     {
-                        return raiseBet;
+                        return (PlayType.Raise, raiseBet);
                     }
                     return CallPolicy(a, toCall, minRaise);
                 };
@@ -550,7 +548,7 @@ namespace PokerBot2UnitTests
         public void Act_ShouldReturnNewState_AndLeaveTheOldOne()
         {
             var start = Arena.NewHand(0, [Game.STACK, Game.STACK], Cards("A♠", "A♦", "K♠", "K♦"));
-            var called = Arena.Act(in start, start.ToCall, out int entry);
+            var called = Arena.Act(in start, PlayType.Call, start.ToCall, out int entry);
 
             Assert.Multiple(() =>
             {
@@ -579,7 +577,7 @@ namespace PokerBot2UnitTests
             while (state.Phase != HandPhase.Finished)
             {
                 state = state.Phase == HandPhase.PlayerToAct
-                    ? Arena.Act(in state, state.ToCall, out _)
+                    ? Arena.Act(in state, PlayType.Call, state.ToCall, out _)
                     : Arena.DealStreet(in state, board);
                 streets.Add(state.BoardCount);
             }
@@ -604,7 +602,7 @@ namespace PokerBot2UnitTests
         public void StaticFunctions_ShouldFinishHand_WhenEveryoneElseFolds()
         {
             var state = Arena.NewHand(0, [Game.STACK, Game.STACK], Cards("A♠", "A♦", "K♠", "K♦"));
-            state = Arena.Act(in state, Game.FOLD_VALUE, out int entry);
+            state = Arena.Act(in state, PlayType.Fold, 0, out int entry);
             var pnl = new double[2];
             Arena.GetHandPnL(in state, pnl);
 
@@ -614,6 +612,30 @@ namespace PokerBot2UnitTests
                 Assert.That(state.Phase, Is.EqualTo(HandPhase.Finished));
                 Assert.That(state.Winner, Is.EqualTo(1));
                 Assert.That(pnl, Is.EqualTo(new double[] { -Game.SMALL_BLIND, Game.SMALL_BLIND }));
+            });
+        }
+
+        [Test]
+        // An all-in puts the player's whole stack in at once. A shorter stack that calls it all-in leaves nobody to act,
+        // so the hand goes straight to dealing.
+        public void Act_ShouldPutWholeStackIn_WhenAllIn()
+        {
+            var start = Arena.NewHand(0, [Game.STACK, 1000], Cards("A♠", "A♦", "K♠", "K♦"));
+            var shoved = Arena.Act(in start, PlayType.AllIn, start.GetStack(0), out int shoveEntry);
+            var called = Arena.Act(in shoved, PlayType.AllIn, shoved.GetStack(1), out int callEntry);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(shoveEntry, Is.EqualTo(Arena.EncodeHistoryBetState(0, Game.STACK, 0, 1)));
+                Assert.That(shoved.GetStack(0), Is.EqualTo(0));
+                Assert.That(shoved.IsAllIn(0));
+                Assert.That(shoved.Pot, Is.EqualTo(Game.STACK + Game.BIG_BLIND));
+                Assert.That(shoved.CurrentPlayer, Is.EqualTo(1));
+                Assert.That(shoved.ToCall, Is.EqualTo(Game.STACK - Game.BIG_BLIND));
+
+                Assert.That(callEntry, Is.EqualTo(Arena.EncodeHistoryBetState(1, 1000, 0, 1)));
+                Assert.That(called.Phase, Is.EqualTo(HandPhase.DealNextStreet));
+                Assert.That(called.Pot, Is.EqualTo(Game.STACK + 1000));
             });
         }
 

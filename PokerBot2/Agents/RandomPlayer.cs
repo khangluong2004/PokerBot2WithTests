@@ -9,13 +9,6 @@ namespace PokerBot2.Agents
         private int lowCard;
         private int id = id;
 
-        public double AllIn()
-        {
-            var allIn = stack;
-            stack = 0;
-            return allIn;
-        }
-
         public (int card1, int card2) GetDealCard()
         {
             return (highCard, lowCard);
@@ -31,20 +24,20 @@ namespace PokerBot2.Agents
             return stack;
         }
 
-        public double Play(IList<int> history, Span<int> board, double toCall, double minRaise, double pot)
+        public (PlayType type, double amount) Play(IList<int> history, Span<int> board, double toCall, double minRaise, double pot)
         {
             var action = Random.Shared.Next(3);
             switch (action) {
-                case 0: return Game.FOLD_VALUE;
+                case 0: return (PlayType.Fold, 0);
                 case 1: 
                     {
                         if (toCall >= stack)
                         {
-                            return Game.ALL_IN_VALUE;
+                            return AllIn();
                         } else
                         {
                             stack -= toCall;
-                            return toCall;
+                            return (PlayType.Call, toCall);
                         }
                     }
                 case 2:
@@ -52,16 +45,24 @@ namespace PokerBot2.Agents
                         var raise = toCall +  Math.Max(pot, minRaise);
                         if (raise >= stack)
                         {
-                            return Game.ALL_IN_VALUE;
+                            return AllIn();
                         } else
                         {
                             stack -= raise;
-                            return raise;
+                            return (PlayType.Raise, raise);
                         }
                     }
             }
 
             throw new ArithmeticException("Random picks invalid value");
+        }
+
+        // Puts in the whole stack
+        private (PlayType type, double amount) AllIn()
+        {
+            var allIn = stack;
+            stack = 0;
+            return (PlayType.AllIn, allIn);
         }
 
         public void ReceiveDealCard(int card1, int card2)

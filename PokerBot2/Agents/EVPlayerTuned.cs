@@ -28,11 +28,12 @@ namespace PokerBot2.Agents
             WinLoseRateExactCalculator.LoadOrBuildTables();
         }
 
-        public double AllIn()
+        // Puts in the whole stack
+        private (PlayType type, double amount) AllIn()
         {
             var allIn = stack;
             stack = 0;
-            return allIn;
+            return (PlayType.AllIn, allIn);
         }
 
         public (int card1, int card2) GetDealCard()
@@ -67,7 +68,7 @@ namespace PokerBot2.Agents
             historyPointer = history.Count;
         }
 
-        public double Play(IList<int> history, Span<int> board, double toCall, double minRaise, double pot)
+        public (PlayType type, double amount) Play(IList<int> history, Span<int> board, double toCall, double minRaise, double pot)
         {
             ProcessHistory(history);
             var (winRateHeadup, loseRateHeadup) = WinLoseRateExactCalculator.GetWinLoseRateHeadup(board, lowCard, highCard);
@@ -124,11 +125,11 @@ namespace PokerBot2.Agents
             {
                 if (raiseCap >= stack)
                 {
-                    return Game.ALL_IN_VALUE;
+                    return AllIn();
                 } else
                 {
                     stack -= raiseCap;
-                    return raiseCap;
+                    return (PlayType.Raise, raiseCap);
                 }
             }
 
@@ -138,20 +139,20 @@ namespace PokerBot2.Agents
                 {
                     if (toCall >= stack)
                     {
-                        return Game.ALL_IN_VALUE;
+                        return AllIn();
                     }
 
                     stack -= toCall;
-                    return toCall;
+                    return (PlayType.Call, toCall);
                 }
 
                 // Check for free
                 if (toCall == 0)
                 {
-                    return 0;
+                    return (PlayType.Call, 0);
                 }
 
-                return Game.FOLD_VALUE;
+                return (PlayType.Fold, 0);
             }
             else
             {

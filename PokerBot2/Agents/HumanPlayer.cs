@@ -46,7 +46,7 @@ namespace PokerBot2.Agents
             }
         }
 
-        public double Play(IList<int> history, Span<int> board, double toCall, double minRaise, double pot)
+        public (PlayType type, double amount) Play(IList<int> history, Span<int> board, double toCall, double minRaise, double pot)
         {
             // Decide and return the bet amount
             bool validResponse = false;
@@ -59,29 +59,23 @@ namespace PokerBot2.Agents
 
             if (bet == FOLD_INPUT)
             {
-                bet = Game.FOLD_VALUE;
-            } else if (bet == ALL_IN_INPUT || bet == stack)
+                return (PlayType.Fold, 0);
+            }
+            if (bet == ALL_IN_INPUT || bet == stack)
             {
                 // Betting the whole stack must be declared as all-in
-                bet = Game.ALL_IN_VALUE;
-            } else
-            {
-                Debug.Assert(bet <= stack, "Can't bet more than stack");
-                stack -= bet;
+                var allIn = stack;
+                stack = 0;
+                return (PlayType.AllIn, allIn);
             }
-            return bet;
+            Debug.Assert(bet <= stack, "Can't bet more than stack");
+            stack -= bet;
+            return (bet > toCall ? PlayType.Raise : PlayType.Call, bet);
         }
 
         public (int card1, int card2) GetDealCard()
         {
             return (lowCard, highCard);
-        }
-
-        public double AllIn()
-        {
-            var allIn = stack;
-            stack = 0;
-            return allIn;
         }
 
         public int GetId()
