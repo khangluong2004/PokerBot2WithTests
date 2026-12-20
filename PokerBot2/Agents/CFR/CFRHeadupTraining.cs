@@ -1,11 +1,13 @@
 ﻿using PokerBot2.Agents.CFR.Definitions;
+using PokerBot2.GameSpace;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace PokerBot2.Agents.CFR
 {
-    internal static class CFRHeadupTrainingRandom
+    internal static class CFRHeadupTraining
     {
+        const int NUM_PLAYERS = 2;
         public static Dictionary<int, double[]> TrainCFRHeadupRandom(int numIteration)
         {
             // All of these dict maps InfoSet -> sth
@@ -13,6 +15,8 @@ namespace PokerBot2.Agents.CFR
             Dictionary<int, double[]> cumStrategy = new();
             Dictionary<int, double[]> curStrategy = new();
 
+            // Drawing random cards for training
+            Game game = new Game(NUM_PLAYERS);
             throw new NotImplementedException();
         }
 
@@ -213,19 +217,47 @@ namespace PokerBot2.Agents.CFR
                 + utilRaise * strategy[(int)Definitions.Action.POT_RAISE_OR_ALLIN];
 
             // Update regret and cumulative strategy
-            var regret = GetOrAddZeroDefault(cumRegret, infosetHash);
+            var cumRegretInfoset = GetOrAddZeroDefault(cumRegret, infosetHash);
+            var cumStrategyInfoset = GetOrAddZeroDefault(cumStrategy, infosetHash);
+            double cfProbCurPlayer, cfProdRestPlayers;
             if (gameState.CurrentPlayer == 0)
             {
-                regret[(int)Definitions.Action.FOLD] += (utilFold - expectedUtil) * cfProb2;
-                regret[(int)Definitions.Action.CALL] += (utilCall - expectedUtil) * cfProb2;
-                regret[(int)Definitions.Action.POT_RAISE_OR_ALLIN] += (utilRaise - expectedUtil) * cfProb2;
+                cfProbCurPlayer = cfProb1;
+                cfProdRestPlayers = cfProb2;
             } else
             {
+                cfProbCurPlayer = cfProb2;
+                cfProdRestPlayers = cfProb1;
+            }
 
+            cumRegretInfoset[(int)Definitions.Action.FOLD] += (utilFold - expectedUtil) * cfProdRestPlayers;
+            cumRegretInfoset[(int)Definitions.Action.CALL] += (utilCall - expectedUtil) * cfProdRestPlayers;
+            cumRegretInfoset[(int)Definitions.Action.POT_RAISE_OR_ALLIN] += (utilRaise - expectedUtil) * cfProdRestPlayers;
+
+            cumStrategyInfoset[(int)Definitions.Action.FOLD] += strategy[(int)Definitions.Action.FOLD] * cfProbCurPlayer;
+            cumStrategyInfoset[(int)Definitions.Action.CALL] += strategy[(int)Definitions.Action.CALL] * cfProbCurPlayer;
+            cumStrategyInfoset[(int)Definitions.Action.POT_RAISE_OR_ALLIN] += strategy[(int)Definitions.Action.POT_RAISE_OR_ALLIN] * cfProbCurPlayer;
+
+            // Update the current strategy based on cumRegret
+            double sumCumRegret = 0;
+            for (int i=0; i < cumRegretInfoset.Length; i++)
+            {
+                sumCumRegret += Math.Max(0, cumRegretInfoset[i]);
+            }
+
+            if (sumCumRegret > 0)
+            {
+                for (int i = 0; i < strategy.Length; i++)
+                {
+                    strategy[i] = Math.Max(0, cumRegretInfoset[i]) / sumCumRegret;
+                }
+            } else
+            {
+                Array.Fill(strategy, 1.0 / ActionSet.NUM_ACTIONS);
             }
             
 
-            return 0;
+            return expectedUtil;
         }
     }
 }
