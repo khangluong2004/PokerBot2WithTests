@@ -66,6 +66,17 @@ namespace PokerBot2.Agents.CFR
             return strategy!;
         }
 
+        public static double[] GetOrAddZeroDefault(Dictionary<int, double[]> infosetDict, int infosetHash)
+        {
+            ref var strategy = ref CollectionsMarshal.GetValueRefOrAddDefault(infosetDict, infosetHash, out var exists);
+            if (!exists)
+            {
+                strategy = new double[ActionSet.NUM_ACTIONS];
+            }
+
+            return strategy!;
+        }
+
         // Pre-select all the random dealt card, and player hands
         // cfrProb1 = counter-factual probability for player 1
         // = probability of reaching this node, assuming
@@ -77,6 +88,8 @@ namespace PokerBot2.Agents.CFR
             CFRAgentState agentState1,
             CFRAgentState agentState2,
             Dictionary<int, double[]> curStrategy,
+            Dictionary<int, double[]> cumRegret,
+            Dictionary<int, double[]> cumStrategy,
             double cfProb1, double cfProb2)
         {
             if (gameState.Phase == HandPhase.DealNextStreet) // chance node, so dealer turn
@@ -93,22 +106,124 @@ namespace PokerBot2.Agents.CFR
             }
 
             // Iterate through the set of action for 2 players.
+            // Compute the utils. For player 0, util = recursive CFR (since we pick player's 0 pnl for leaf node)
+            // For player 1, since it's 0-sum game, util = -1 * recursive CFR.
             double expectedUtil, utilFold, utilCall, utilRaise;
             int infosetHash;
+            if (gameState.CurrentPlayer == 0)
+            {
+                infosetHash = InformationSet.GetHash(history, board, gameState.BoardCount,
+                    agentState1.lowCard, agentState1.highCard);
+            } else
+            {
+                infosetHash = InformationSet.GetHash(history, board, gameState.BoardCount,
+                    agentState2.lowCard, agentState2.highCard);
+            }
+
+            var strategy = GetOrAddUniformDefault(curStrategy, infosetHash);
+
             // Fold action:
             GameState foldGameState = Arena.Act(in gameState, PlayType.Fold, 0, out var historyFoldEntry);
             if (gameState.CurrentPlayer == 0)
             {
-                infosetHash = InformationSet.GetHash(history, board, gameState.BoardCount, 
-                    agentState1.lowCard, agentState1.highCard);
-                agentState1 = CFRHeadupAgent.Fold(agentState1).Item2;
+                var foldAgentState1 = CFRHeadupAgent.Fold(agentState1).Item2;
+
                 history.Add(historyFoldEntry);
                 utilFold = CFR(history, board, 
-                    gameState, agentState1, agentState2, 
-                    curStrategy,
-                    cfProb1 * GetOrAddUniformDefault(curStrategy, infosetHash)[(int) Definitions.Action.FOLD],
+                    foldGameState, foldAgentState1, agentState2, 
+                    curStrategy, cumRegret, cumStrategy,
+                    cfProb1 * strategy[(int) Definitions.Action.FOLD],
                     cfProb2);
+                // backtrack
+                history.RemoveAt(history.Count - 1);
+            } else
+            {
+                var foldAgentState2 = CFRHeadupAgent.Fold(agentState2).Item2;
+
+                history.Add(historyFoldEntry);
+                utilFold = -CFR(history, board,
+                    foldGameState, agentState1, foldAgentState2,
+                    curStrategy, cumRegret, cumStrategy,
+                    cfProb1,
+                    cfProb2 * strategy[(int)Definitions.Action.FOLD]);
+                // backtrack
+                history.RemoveAt(history.Count - 1);
             }
+
+            // Call action:
+            GameState callGameState = Arena.Act(in gameState, PlayType.Call, gameState.ToCall, out var historyCallEntry);
+            if (gameState.CurrentPlayer == 0)
+            {
+                var callAgentState1 = CFRHeadupAgent.Call(agentState1, gameState).Item2;
+
+                history.Add(historyCallEntry);
+                utilCall = CFR(history, board,
+                    callGameState, callAgentState1, agentState2,
+                    curStrategy, cumRegret, cumStrategy,
+                    cfProb1 * strategy[(int)Definitions.Action.CALL],
+                    cfProb2);
+                // backtrack
+                history.RemoveAt(history.Count - 1);
+            }
+            else
+            {
+                var callAgentState2 = CFRHeadupAgent.Call(agentState2, gameState).Item2;
+
+                history.Add(historyCallEntry);
+                utilCall = -CFR(history, board,
+                    callGameState, agentState1, callAgentState2,
+                    curStrategy, cumRegret, cumStrategy,
+                    cfProb1,
+                    cfProb2 * strategy[(int)Definitions.Action.CALL]);
+                // backtrack
+                history.RemoveAt(history.Count - 1);
+            }
+
+            // Raise action:
+            if (gameState.CurrentPlayer == 0)
+            {
+                var ((_, raiseAmount), raiseAgentState1) = CFRHeadupAgent.Call(agentState1, gameState);
+                var raiseGameState = Arena.Act(in gameState, PlayType.Raise, raiseAmount, out var historyRaiseEntry);
+                history.Add(historyRaiseEntry);
+                utilRaise = CFR(history, board,
+                    raiseGameState, raiseAgentState1, agentState2,
+                    curStrategy, cumRegret, cumStrategy,
+                    cfProb1 * strategy[(int)Definitions.Action.POT_RAISE_OR_ALLIN],
+                    cfProb2);
+                // backtrack
+                history.RemoveAt(history.Count - 1);
+            }
+            else
+            {
+                var ((_, raiseAmount), raiseAgentState2) = CFRHeadupAgent.Call(agentState2, gameState);
+                var raiseGameState = Arena.Act(in gameState, PlayType.Raise, raiseAmount, out var historyRaiseEntry);
+                history.Add(historyRaiseEntry);
+                utilRaise = -CFR(history, board,
+                    raiseGameState, agentState1, raiseAgentState2,
+                    curStrategy, cumRegret, cumStrategy,
+                    cfProb1,
+                    cfProb2 * strategy[(int)Definitions.Action.POT_RAISE_OR_ALLIN]);
+                // backtrack
+                history.RemoveAt(history.Count - 1);
+            }
+
+            // Find expected util
+            expectedUtil = utilFold * strategy[(int)Definitions.Action.FOLD]
+                + utilCall * strategy[(int)Definitions.Action.CALL]
+                + utilRaise * strategy[(int)Definitions.Action.POT_RAISE_OR_ALLIN];
+
+            // Update regret and cumulative strategy
+            var regret = GetOrAddZeroDefault(cumRegret, infosetHash);
+            if (gameState.CurrentPlayer == 0)
+            {
+                regret[(int)Definitions.Action.FOLD] += (utilFold - expectedUtil) * cfProb2;
+                regret[(int)Definitions.Action.CALL] += (utilCall - expectedUtil) * cfProb2;
+                regret[(int)Definitions.Action.POT_RAISE_OR_ALLIN] += (utilRaise - expectedUtil) * cfProb2;
+            } else
+            {
+
+            }
+            
 
             return 0;
         }
