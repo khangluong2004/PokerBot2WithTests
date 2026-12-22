@@ -16,8 +16,47 @@ namespace PokerBot2.Agents.CFR
             Dictionary<int, double[]> curStrategy = new();
 
             // Drawing random cards for training
-            Game game = new Game(NUM_PLAYERS);
-            throw new NotImplementedException();
+            Game game = new Game(NUM_PLAYERS, seed: 2605);
+            List<int> history = new(30);
+            GameState gameState = default;
+            CFRAgentState player0State = default;
+            CFRAgentState player1State = default;
+            Span<int> board = stackalloc int[5];
+            int player0Card1, player0Card2;
+            int player1Card1, player1Card2;
+            for (int i=0; i < numIteration; i++)
+            {
+                game.Reset();
+                for (int j=0; j < 5; j++)
+                {
+                    board[j] = game.DealCard();
+                }
+
+                player0Card1 = game.DealCard();
+                player0Card2 = game.DealCard();
+                player1Card1 = game.DealCard();
+                player1Card2 = game.DealCard();
+
+                player0State = CFRHeadupAgent.ReceiveDealtCard(player0State, player0Card1, player0Card2);
+                player1State = CFRHeadupAgent.ReceiveDealtCard(player1State, player1Card1, player1Card2);
+
+                // Handle blinds
+                gameState.StartHand(0, [Game.STACK, Game.STACK],
+                    [player0Card1, player0Card2, player1Card1, player1Card2],
+                    [0, 1]);
+
+                double smallBlindAmount = gameState.GetBetThisHand(0);
+                double bigBlindAmount = gameState.GetBetThisHand(1);
+
+                player0State = CFRHeadupAgent.ReceiveReturn(player0State, -smallBlindAmount);
+                player1State = CFRHeadupAgent.ReceiveReturn(player1State, -bigBlindAmount);
+                history.Add(Arena.EncodeHistoryBetState(0, smallBlindAmount, 0, 0));
+                history.Add(Arena.EncodeHistoryBetState(1, bigBlindAmount, 0, 0));
+                CFR(history, board, gameState, player0State, player1State, curStrategy, cumRegret,
+                    cumStrategy, 1, 1);
+            }
+
+            return cumStrategy;
         }
 
         // history encoding:

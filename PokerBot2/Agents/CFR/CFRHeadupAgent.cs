@@ -10,6 +10,10 @@ namespace PokerBot2.Agents.CFR
 
         public int highCard { get; init; }
 
+        public CFRAgentState()
+        {
+            stack = Game.STACK;
+        }
     }
 
     internal class CFRHeadupAgent : IAgent
@@ -20,6 +24,33 @@ namespace PokerBot2.Agents.CFR
         // 3. Raise: Pot 2 times, then 3rd time is auto all-in
 
         // Functional style is used with an internal game state to allow for usage in training
+        public static CFRAgentState ReceiveDealtCard(CFRAgentState agentState, int card1, int card2)
+        {
+            if (card1 < card2)
+            {
+                return agentState with
+                {
+                    lowCard = card1,
+                    highCard = card2
+                };
+            } else
+            {
+                return agentState with
+                {
+                    lowCard = card2,
+                    highCard = card1
+                };
+            }
+        }
+
+        public static CFRAgentState ReceiveReturn(CFRAgentState agentState, double returnAmount)
+        {
+            return agentState with
+            {
+                stack = agentState.stack + returnAmount
+            };
+        }
+
         public static ((PlayType type, double amount), CFRAgentState) Fold(CFRAgentState agentState)
         {
             return ((PlayType.Fold, 0), agentState);
