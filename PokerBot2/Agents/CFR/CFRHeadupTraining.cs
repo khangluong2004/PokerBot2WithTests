@@ -17,10 +17,11 @@ namespace PokerBot2.Agents.CFR
 
             // Drawing random cards for training
             Game game = new Game(NUM_PLAYERS, seed: 2605);
+            // Same history encoding as the Arena
             List<int> history = new(30);
             GameState gameState = default;
-            CFRAgentState player0State = default;
-            CFRAgentState player1State = default;
+            CFRAgentState player0State = new();
+            CFRAgentState player1State = new();
             Span<int> board = stackalloc int[5];
             int player0Card1, player0Card2;
             int player1Card1, player1Card2;
@@ -48,54 +49,17 @@ namespace PokerBot2.Agents.CFR
                 double smallBlindAmount = gameState.GetBetThisHand(0);
                 double bigBlindAmount = gameState.GetBetThisHand(1);
 
-                player0State = CFRHeadupAgent.ReceiveReturn(player0State, -smallBlindAmount);
-                player1State = CFRHeadupAgent.ReceiveReturn(player1State, -bigBlindAmount);
+                var player0StatePostBlind = CFRHeadupAgent.ReceiveReturn(player0State, -smallBlindAmount);
+                var player1StatePostBlind = CFRHeadupAgent.ReceiveReturn(player1State, -bigBlindAmount);
                 history.Add(Arena.EncodeHistoryBetState(0, smallBlindAmount, 0, 0));
                 history.Add(Arena.EncodeHistoryBetState(1, bigBlindAmount, 0, 0));
-                CFR(history, board, gameState, player0State, player1State, curStrategy, cumRegret,
+                CFR(history, board, gameState, player0StatePostBlind, player1StatePostBlind, curStrategy, cumRegret,
                     cumStrategy, 1, 1);
             }
 
             return cumStrategy;
         }
 
-        // history encoding:
-        // 1st bit: Player 1 or 2
-        // 2nd bit: Dealer or not
-        // 3rd bit: showdown or not
-        // 4th bit: fold or not
-        // If player history: 5-17: bet amount.
-        // If dealer: increase the curCardBoard
-        // If showdown: 
-        // 5th bit: Player 1 gain or loss
-        // 6-18: Gain/loss amount of player 1 (* -1 to get player 2 utility, since it's headup)
-
-        // Player 1 is always a dealer
-        private const int SHOWDOWN_MASK = 1 << 4;
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool IsTerminal(int historyNode)
-        {
-            return (historyNode & SHOWDOWN_MASK) != 0;
-        }
-
-        private const int SHOWDOWN_SIGN_POS = 5;
-        private const int SHOWDOWN_SIGN_MASK = 1 << SHOWDOWN_SIGN_POS;
-        private const int SHOWDOWN_AMOUNT_POS = 6;
-        private const int SHOWDOWN_AMOUNT_MASK = 0xFFF << SHOWDOWN_AMOUNT_POS;
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static double UtilPlayer1(int historyNode)
-        {
-            return ((((historyNode & SHOWDOWN_SIGN_MASK) >> (SHOWDOWN_SIGN_POS - 1)) - 1) 
-                * (historyNode & SHOWDOWN_AMOUNT_MASK)) >> SHOWDOWN_AMOUNT_POS;
-        }
-
-        private const int DEALER_POS = 2;
-        private const int DEALER_MASK = 1 << DEALER_POS;
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool IsChanceNode(int historyNode)
-        {
-            return (historyNode & DEALER_MASK) == 0;
-        }
 
         public static double[] GetOrAddUniformDefault(Dictionary<int, double[]> curStrategy, int infosetHash)
         {
@@ -140,6 +104,9 @@ namespace PokerBot2.Agents.CFR
                 // Deals the next street from the pre-selected board: 0 -> 3, 3 -> 4, 4 -> 5 cards,
                 // and starts its betting round with both players
                 gameState = Arena.DealStreet(in gameState, board);
+                history.Add(Arena.EncodeHistoryDealState());
+                return CFR(history, board, gameState, agentState1, agentState2,
+                    curStrategy, cumRegret, cumStrategy, cfProb1, cfProb2);
             }
             else if (gameState.Phase == HandPhase.Finished)
             {
@@ -225,7 +192,7 @@ namespace PokerBot2.Agents.CFR
             // Raise action:
             if (gameState.CurrentPlayer == 0)
             {
-                var ((_, raiseAmount), raiseAgentState1) = CFRHeadupAgent.Call(agentState1, gameState);
+                var ((_, raiseAmount), raiseAgentState1) = CFRHeadupAgent.Raise(agentState1, gameState);
                 var raiseGameState = Arena.Act(in gameState, PlayType.Raise, raiseAmount, out var historyRaiseEntry);
                 history.Add(historyRaiseEntry);
                 utilRaise = CFR(history, board,
@@ -238,7 +205,7 @@ namespace PokerBot2.Agents.CFR
             }
             else
             {
-                var ((_, raiseAmount), raiseAgentState2) = CFRHeadupAgent.Call(agentState2, gameState);
+                var ((_, raiseAmount), raiseAgentState2) = CFRHeadupAgent.Raise(agentState2, gameState);
                 var raiseGameState = Arena.Act(in gameState, PlayType.Raise, raiseAmount, out var historyRaiseEntry);
                 history.Add(historyRaiseEntry);
                 utilRaise = -CFR(history, board,
@@ -295,8 +262,9 @@ namespace PokerBot2.Agents.CFR
                 Array.Fill(strategy, 1.0 / ActionSet.NUM_ACTIONS);
             }
             
-
-            return expectedUtil;
+            // Return the player0's util, so need to flip the sign
+            // if on player1 node
+            return gameState.CurrentPlayer == 0? expectedUtil: -expectedUtil;
         }
     }
 }

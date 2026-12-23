@@ -69,12 +69,13 @@ namespace PokerBot2.Agents.CFR
         {
             if (agentState.raiseCount == 2)
             {
+                var allInAmount = agentState.stack;
                 agentState = agentState with
                 {
                     stack = 0
                 };
                 // All-in: the whole stack goes in at once
-                return ((PlayType.AllIn, agentState.stack), agentState);
+                return ((PlayType.AllIn, allInAmount), agentState);
             }
 
             agentState = agentState with
