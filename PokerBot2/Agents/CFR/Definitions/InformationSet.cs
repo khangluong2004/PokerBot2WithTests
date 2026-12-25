@@ -5,7 +5,7 @@ namespace PokerBot2.Agents.CFR.Definitions
 {
     internal static class InformationSet
     {
-        public static int GetHash(List<int> history, ReadOnlySpan<int> board,
+        public static ulong GetHash(List<int> history, ReadOnlySpan<int> board,
             int boardCount,
             int holeLowCard, int holeHighCard)
         {
@@ -15,7 +15,7 @@ namespace PokerBot2.Agents.CFR.Definitions
             var pointer = history.Count + boardCount;
             infoValue[pointer] = holeLowCard;
             infoValue[pointer + 1] = holeHighCard;
-            return (int) XxHash3.HashToUInt64(MemoryMarshal.AsBytes(infoValue));
+            return XxHash3.HashToUInt64(MemoryMarshal.AsBytes(infoValue));
         }
     }
 }

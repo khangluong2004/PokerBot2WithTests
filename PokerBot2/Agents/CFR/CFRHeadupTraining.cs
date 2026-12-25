@@ -10,21 +10,35 @@ namespace PokerBot2.Agents.CFR
         const int NUM_PLAYERS = 2;
         const string path = "CFRHeadupRandom.bin";
 
-        private static void CacheTrainingData()
+        private static void CacheTrainingData(Dictionary<ulong, double[]> cumStrategy)
         {
-
+            string path = Path.Combine(AppContext.BaseDirectory, CFRHeadupTraining.path);
+            using var file = File.OpenWrite(path);
+            foreach (var (key, val) in cumStrategy)
+            {
+                file.Write(MemoryMarshal.AsBytes(new ReadOnlySpan<ulong>(in key)));
+                file.Write(MemoryMarshal.AsBytes(val.AsSpan()));
+            }
         }
-        private static void LoadTrainingData()
+        private static void LoadTrainingData(Dictionary<ulong, double[]> cumStrategy)
         {
-
+            string path = Path.Combine(AppContext.BaseDirectory, CFRHeadupTraining.path);
+            using var file = File.OpenRead(path);
+            while (file.Position < file.Length)
+            {
+                ulong key = 0; double[] value = new double[ActionSet.NUM_ACTIONS];
+                file.ReadExactly(MemoryMarshal.AsBytes(new Span<ulong>(ref key)));
+                file.ReadExactly(MemoryMarshal.AsBytes(value.AsSpan()));
+                cumStrategy[key] = value;
+            }
         }
 
-        public static Dictionary<int, double[]> TrainCFRHeadupRandom(int numIteration)
+        public static Dictionary<ulong, double[]> TrainCFRHeadupRandom(int numIteration)
         {
             // All of these dict maps InfoSet -> sth
-            Dictionary<int, double[]> cumRegret = new();
-            Dictionary<int, double[]> cumStrategy = new();
-            Dictionary<int, double[]> curStrategy = new();
+            Dictionary<ulong, double[]> cumRegret = new();
+            Dictionary<ulong, double[]> cumStrategy = new();
+            Dictionary<ulong, double[]> curStrategy = new();
 
             // Drawing random cards for training
             Game game = new Game(NUM_PLAYERS, seed: 2605);
@@ -73,7 +87,7 @@ namespace PokerBot2.Agents.CFR
         }
 
 
-        public static double[] GetOrAddUniformDefault(Dictionary<int, double[]> curStrategy, int infosetHash)
+        public static double[] GetOrAddUniformDefault(Dictionary<ulong, double[]> curStrategy, ulong infosetHash)
         {
             ref var strategy = ref CollectionsMarshal.GetValueRefOrAddDefault(curStrategy, infosetHash, out var exists);
             if (!exists)
@@ -85,7 +99,7 @@ namespace PokerBot2.Agents.CFR
             return strategy!;
         }
 
-        public static double[] GetOrAddZeroDefault(Dictionary<int, double[]> infosetDict, int infosetHash)
+        public static double[] GetOrAddZeroDefault(Dictionary<ulong, double[]> infosetDict, ulong infosetHash)
         {
             ref var strategy = ref CollectionsMarshal.GetValueRefOrAddDefault(infosetDict, infosetHash, out var exists);
             if (!exists)
@@ -106,9 +120,9 @@ namespace PokerBot2.Agents.CFR
             GameState gameState,
             CFRAgentState agentState1,
             CFRAgentState agentState2,
-            Dictionary<int, double[]> curStrategy,
-            Dictionary<int, double[]> cumRegret,
-            Dictionary<int, double[]> cumStrategy,
+            Dictionary<ulong, double[]> curStrategy,
+            Dictionary<ulong, double[]> cumRegret,
+            Dictionary<ulong, double[]> cumStrategy,
             double cfProb1, double cfProb2)
         {
             if (gameState.Phase == HandPhase.DealNextStreet) // chance node, so dealer turn
@@ -134,7 +148,7 @@ namespace PokerBot2.Agents.CFR
             // Compute the utils. For player 0, util = recursive CFR (since we pick player's 0 pnl for leaf node)
             // For player 1, since it's 0-sum game, util = -1 * recursive CFR.
             double expectedUtil, utilFold, utilCall, utilRaise;
-            int infosetHash;
+            ulong infosetHash;
             if (gameState.CurrentPlayer == 0)
             {
                 infosetHash = InformationSet.GetHash(history, board, gameState.BoardCount,
