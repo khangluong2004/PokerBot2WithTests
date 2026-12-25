@@ -8,6 +8,17 @@ namespace PokerBot2.Agents.CFR
     internal static class CFRHeadupTraining
     {
         const int NUM_PLAYERS = 2;
+        const string path = "CFRHeadupRandom.bin";
+
+        private static void CacheTrainingData()
+        {
+
+        }
+        private static void LoadTrainingData()
+        {
+
+        }
+
         public static Dictionary<int, double[]> TrainCFRHeadupRandom(int numIteration)
         {
             // All of these dict maps InfoSet -> sth
@@ -109,7 +120,7 @@ namespace PokerBot2.Agents.CFR
                 var util = CFR(history, board, gameState, agentState1, agentState2,
                     curStrategy, cumRegret, cumStrategy, cfProb1, cfProb2);
                 // Backtrack history
-                history.Remove(history.Count - 1);
+                history.RemoveAt(history.Count - 1);
                 return util;
             }
             else if (gameState.Phase == HandPhase.Finished)
