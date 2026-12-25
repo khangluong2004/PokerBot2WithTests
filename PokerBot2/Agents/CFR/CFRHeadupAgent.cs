@@ -58,6 +58,19 @@ namespace PokerBot2.Agents.CFR
 
         public static ((PlayType type, double amount), CFRAgentState) Call(CFRAgentState agentState, GameState gameState)
         {
+            // Forced all-in
+            if (gameState.ToCall >= agentState.stack)
+            {
+                var allInAmount = agentState.stack;
+                agentState = agentState with
+                {
+                    stack = 0
+                };
+
+                return ((PlayType.AllIn, allInAmount), agentState);
+            }
+
+            // Normal call
             agentState = agentState with
             {
                 stack = agentState.stack - gameState.ToCall

@@ -28,6 +28,7 @@ namespace PokerBot2.Agents.CFR
             for (int i=0; i < numIteration; i++)
             {
                 game.Reset();
+                history.Clear();
                 for (int j=0; j < 5; j++)
                 {
                     board[j] = game.DealCard();
@@ -105,8 +106,11 @@ namespace PokerBot2.Agents.CFR
                 // and starts its betting round with both players
                 gameState = Arena.DealStreet(in gameState, board);
                 history.Add(Arena.EncodeHistoryDealState());
-                return CFR(history, board, gameState, agentState1, agentState2,
+                var util = CFR(history, board, gameState, agentState1, agentState2,
                     curStrategy, cumRegret, cumStrategy, cfProb1, cfProb2);
+                // Backtrack history
+                history.Remove(history.Count - 1);
+                return util;
             }
             else if (gameState.Phase == HandPhase.Finished)
             {
@@ -161,11 +165,12 @@ namespace PokerBot2.Agents.CFR
             }
 
             // Call action:
-            GameState callGameState = Arena.Act(in gameState, PlayType.Call, gameState.ToCall, out var historyCallEntry);
+            // Need to deal with after processing, 
+            // since it can be either call or forced all-in
             if (gameState.CurrentPlayer == 0)
             {
-                var callAgentState1 = CFRHeadupAgent.Call(agentState1, gameState).Item2;
-
+                var ((playTypeCall, callAmount), callAgentState1) = CFRHeadupAgent.Call(agentState1, gameState);
+                GameState callGameState = Arena.Act(in gameState, playTypeCall, callAmount, out var historyCallEntry);
                 history.Add(historyCallEntry);
                 utilCall = CFR(history, board,
                     callGameState, callAgentState1, agentState2,
@@ -177,8 +182,8 @@ namespace PokerBot2.Agents.CFR
             }
             else
             {
-                var callAgentState2 = CFRHeadupAgent.Call(agentState2, gameState).Item2;
-
+                var ((playTypeCall, callAmount), callAgentState2) = CFRHeadupAgent.Call(agentState2, gameState);
+                GameState callGameState = Arena.Act(in gameState, playTypeCall, callAmount, out var historyCallEntry);
                 history.Add(historyCallEntry);
                 utilCall = -CFR(history, board,
                     callGameState, agentState1, callAgentState2,
@@ -192,8 +197,8 @@ namespace PokerBot2.Agents.CFR
             // Raise action:
             if (gameState.CurrentPlayer == 0)
             {
-                var ((_, raiseAmount), raiseAgentState1) = CFRHeadupAgent.Raise(agentState1, gameState);
-                var raiseGameState = Arena.Act(in gameState, PlayType.Raise, raiseAmount, out var historyRaiseEntry);
+                var ((raiseType, raiseAmount), raiseAgentState1) = CFRHeadupAgent.Raise(agentState1, gameState);
+                var raiseGameState = Arena.Act(in gameState, raiseType, raiseAmount, out var historyRaiseEntry);
                 history.Add(historyRaiseEntry);
                 utilRaise = CFR(history, board,
                     raiseGameState, raiseAgentState1, agentState2,
@@ -205,8 +210,8 @@ namespace PokerBot2.Agents.CFR
             }
             else
             {
-                var ((_, raiseAmount), raiseAgentState2) = CFRHeadupAgent.Raise(agentState2, gameState);
-                var raiseGameState = Arena.Act(in gameState, PlayType.Raise, raiseAmount, out var historyRaiseEntry);
+                var ((raiseType, raiseAmount), raiseAgentState2) = CFRHeadupAgent.Raise(agentState2, gameState);
+                var raiseGameState = Arena.Act(in gameState, raiseType, raiseAmount, out var historyRaiseEntry);
                 history.Add(historyRaiseEntry);
                 utilRaise = -CFR(history, board,
                     raiseGameState, agentState1, raiseAgentState2,
