@@ -80,7 +80,8 @@ namespace PokerBot2.Agents.CFR
 
         public static ((PlayType type, double amount), CFRAgentState) Raise(CFRAgentState agentState, GameState gameState)
         {
-            if (agentState.raiseCount == 2)
+            // All-in if less money than pot, or after 2-bet
+            if (gameState.Pot >= agentState.stack || agentState.raiseCount == 2)
             {
                 var allInAmount = agentState.stack;
                 agentState = agentState with

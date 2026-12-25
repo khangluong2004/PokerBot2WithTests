@@ -206,7 +206,11 @@ namespace PokerBot2.Agents.CFR
             }
 
             // Raise action:
-            if (gameState.CurrentPlayer == 0)
+            // Special branch to prevent re-raise if opponent already all-in
+            if (gameState.GetStack((gameState.CurrentPlayer + 1) % 2) == 0) {
+                utilRaise = utilCall;
+            }
+            else if (gameState.CurrentPlayer == 0)
             {
                 var ((raiseType, raiseAmount), raiseAgentState1) = CFRHeadupAgent.Raise(agentState1, gameState);
                 var raiseGameState = Arena.Act(in gameState, raiseType, raiseAmount, out var historyRaiseEntry);
