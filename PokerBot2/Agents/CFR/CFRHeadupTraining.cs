@@ -10,25 +10,28 @@ namespace PokerBot2.Agents.CFR
         const int NUM_PLAYERS = 2;
         const string path = "CFRHeadupRandom.bin";
 
-        private static void CacheTrainingData(Dictionary<ulong, double[]> cumStrategy)
+        private static void CacheTrainingData(Dictionary<InformationSet, double[]> cumStrategy)
         {
             string path = Path.Combine(AppContext.BaseDirectory, CFRHeadupTraining.path);
             using var file = File.Create(path);
+            using var writer = new BinaryWriter(file);
             foreach (var (key, val) in cumStrategy)
             {
-                file.Write(MemoryMarshal.AsBytes(new ReadOnlySpan<ulong>(in key)));
-                file.Write(MemoryMarshal.AsBytes(val.AsSpan()));
+                key.Write(writer);
+                writer.Write(MemoryMarshal.AsBytes(val.AsSpan()));
             }
         }
-        private static void LoadTrainingData(Dictionary<ulong, double[]> cumStrategy)
+
+        private static void LoadTrainingData(Dictionary<InformationSet, double[]> cumStrategy)
         {
             string path = Path.Combine(AppContext.BaseDirectory, CFRHeadupTraining.path);
             using var file = File.OpenRead(path);
+            using var reader = new BinaryReader(file);
             while (file.Position < file.Length)
             {
-                ulong key = 0; double[] value = new double[ActionSet.NUM_ACTIONS];
-                file.ReadExactly(MemoryMarshal.AsBytes(new Span<ulong>(ref key)));
-                file.ReadExactly(MemoryMarshal.AsBytes(value.AsSpan()));
+                var key = InformationSet.Read(reader);
+                double[] value = new double[ActionSet.NUM_ACTIONS];
+                reader.ReadExactly(MemoryMarshal.AsBytes(value.AsSpan()));
                 cumStrategy[key] = value;
             }
         }

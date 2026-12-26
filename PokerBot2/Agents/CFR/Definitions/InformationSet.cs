@@ -46,5 +46,47 @@ namespace PokerBot2.Agents.CFR.Definitions
                 && this.board.SequenceEqual(other.board)
                 && this.history.SequenceEqual(other.history));
         }
+
+        // Saves the whole key, since the hash can't be turned back into one.
+        // Every value is small and non-negative, so the 7-bit encoding takes 1 byte per card
+        // and at most 4 per history entry
+        public void Write(BinaryWriter writer)
+        {
+            writer.Write7BitEncodedInt(history.Count);
+            foreach (var entry in history)
+            {
+                writer.Write7BitEncodedInt(entry);
+            }
+
+            writer.Write7BitEncodedInt(board.Length);
+            foreach (var card in board)
+            {
+                writer.Write7BitEncodedInt(card);
+            }
+
+            writer.Write7BitEncodedInt(holeLowCard);
+            writer.Write7BitEncodedInt(holeHighCard);
+        }
+
+        // Reads back a key saved by Write
+        public static InformationSet Read(BinaryReader reader)
+        {
+            var historyCount = reader.Read7BitEncodedInt();
+            List<int> history = new(historyCount);
+            for (int i = 0; i < historyCount; i++)
+            {
+                history.Add(reader.Read7BitEncodedInt());
+            }
+
+            var board = new int[reader.Read7BitEncodedInt()];
+            for (int i = 0; i < board.Length; i++)
+            {
+                board[i] = reader.Read7BitEncodedInt();
+            }
+
+            var holeLowCard = reader.Read7BitEncodedInt();
+            var holeHighCard = reader.Read7BitEncodedInt();
+            return new InformationSet(history, board, holeLowCard, holeHighCard);
+        }
     }
 }
