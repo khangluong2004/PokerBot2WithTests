@@ -33,12 +33,40 @@ namespace PokerBot2.Agents.CFR
             }
         }
 
-        public static Dictionary<ulong, double[]> TrainCFRHeadupRandom(int numIteration)
+        // Used mostly for test run 
+        public static Dictionary<InformationSet, double[]> TrainCFRHeadupSingleHand(int numIteration,
+            Span<int> board,
+            int player0Card1, int player0Card2,
+            int player1Card1, int player1Card2)
         {
             // All of these dict maps InfoSet -> sth
-            Dictionary<ulong, double[]> cumRegret = new();
-            Dictionary<ulong, double[]> cumStrategy = new();
-            Dictionary<ulong, double[]> curStrategy = new();
+            Dictionary<InformationSet, double[]> cumRegret = new();
+            Dictionary<InformationSet, double[]> cumStrategy = new();
+            Dictionary<InformationSet, double[]> curStrategy = new();
+
+            // Same history encoding as the Arena
+            List<int> history = new(30);
+            GameState gameState = default;
+            CFRAgentState player0State = new();
+            CFRAgentState player1State = new();
+            for (int i = 0; i < numIteration; i++)
+            {
+                PrepDealBlindCFR(history, board,
+                    player0Card1, player0Card2,
+                    player1Card1, player1Card2,
+                    gameState, player0State, player1State,
+                    cumRegret, cumStrategy, curStrategy);
+            }
+
+            return cumStrategy;
+        }
+
+        public static Dictionary<InformationSet, double[]> TrainCFRHeadupRandom(int numIteration)
+        {
+            // All of these dict maps InfoSet -> sth
+            Dictionary<InformationSet, double[]> cumRegret = new();
+            Dictionary<InformationSet, double[]> cumStrategy = new();
+            Dictionary<InformationSet, double[]> curStrategy = new();
 
             // Drawing random cards for training
             Game game = new Game(NUM_PLAYERS, seed: 2605);
@@ -64,32 +92,50 @@ namespace PokerBot2.Agents.CFR
                 player1Card1 = game.DealCard();
                 player1Card2 = game.DealCard();
 
-                player0State = CFRHeadupAgent.ReceiveDealtCard(player0State, player0Card1, player0Card2);
-                player1State = CFRHeadupAgent.ReceiveDealtCard(player1State, player1Card1, player1Card2);
-
-                // Handle blinds
-                gameState.StartHand(0, [Game.STACK, Game.STACK],
-                    [player0Card1, player0Card2, player1Card1, player1Card2],
-                    [0, 1]);
-
-                double smallBlindAmount = gameState.GetBetThisHand(0);
-                double bigBlindAmount = gameState.GetBetThisHand(1);
-
-                var player0StatePostBlind = CFRHeadupAgent.ReceiveReturn(player0State, -smallBlindAmount);
-                var player1StatePostBlind = CFRHeadupAgent.ReceiveReturn(player1State, -bigBlindAmount);
-                history.Add(Arena.EncodeHistoryBetState(0, smallBlindAmount, 0, 0));
-                history.Add(Arena.EncodeHistoryBetState(1, bigBlindAmount, 0, 0));
-                CFR(history, board, gameState, player0StatePostBlind, player1StatePostBlind, curStrategy, cumRegret,
-                    cumStrategy, 1, 1);
+                PrepDealBlindCFR(history, board,
+                    player0Card1, player0Card2,
+                    player1Card1, player1Card2,
+                    gameState, player0State, player1State,
+                    cumRegret, cumStrategy, curStrategy);
             }
 
             return cumStrategy;
         }
 
-
-        public static double[] GetOrAddUniformDefault(Dictionary<ulong, double[]> curStrategy, ulong infosetHash)
+        public static void PrepDealBlindCFR(List<int> history,
+            Span<int> board,
+            int player0Card1, int player0Card2,
+            int player1Card1, int player1Card2,
+            GameState gameState,
+            CFRAgentState player0State, 
+            CFRAgentState player1State,
+            Dictionary<InformationSet, double[]> cumRegret,
+            Dictionary<InformationSet, double[]> cumStrategy,
+            Dictionary<InformationSet, double[]> curStrategy)
         {
-            ref var strategy = ref CollectionsMarshal.GetValueRefOrAddDefault(curStrategy, infosetHash, out var exists);
+            player0State = CFRHeadupAgent.ReceiveDealtCard(player0State, player0Card1, player0Card2);
+            player1State = CFRHeadupAgent.ReceiveDealtCard(player1State, player1Card1, player1Card2);
+
+            // Handle blinds
+            gameState.StartHand(0, [Game.STACK, Game.STACK],
+                [player0Card1, player0Card2, player1Card1, player1Card2],
+                [0, 1]);
+
+            double smallBlindAmount = gameState.GetBetThisHand(0);
+            double bigBlindAmount = gameState.GetBetThisHand(1);
+
+            var player0StatePostBlind = CFRHeadupAgent.ReceiveReturn(player0State, -smallBlindAmount);
+            var player1StatePostBlind = CFRHeadupAgent.ReceiveReturn(player1State, -bigBlindAmount);
+            history.Add(Arena.EncodeHistoryBetState(0, smallBlindAmount, 0, 0));
+            history.Add(Arena.EncodeHistoryBetState(1, bigBlindAmount, 0, 0));
+            CFR(history, board, gameState, player0StatePostBlind, player1StatePostBlind, curStrategy, cumRegret,
+                cumStrategy, 1, 1);
+        }
+
+
+        public static double[] GetOrAddUniformDefault(Dictionary<InformationSet, double[]> curStrategy, InformationSet infoset)
+        {
+            ref var strategy = ref CollectionsMarshal.GetValueRefOrAddDefault(curStrategy, infoset, out var exists);
             if (!exists)
             {
                 strategy = new double[ActionSet.NUM_ACTIONS];
@@ -99,9 +145,9 @@ namespace PokerBot2.Agents.CFR
             return strategy!;
         }
 
-        public static double[] GetOrAddZeroDefault(Dictionary<ulong, double[]> infosetDict, ulong infosetHash)
+        public static double[] GetOrAddZeroDefault(Dictionary<InformationSet, double[]> infosetDict, InformationSet infoset)
         {
-            ref var strategy = ref CollectionsMarshal.GetValueRefOrAddDefault(infosetDict, infosetHash, out var exists);
+            ref var strategy = ref CollectionsMarshal.GetValueRefOrAddDefault(infosetDict, infoset, out var exists);
             if (!exists)
             {
                 strategy = new double[ActionSet.NUM_ACTIONS];
@@ -120,9 +166,9 @@ namespace PokerBot2.Agents.CFR
             GameState gameState,
             CFRAgentState agentState1,
             CFRAgentState agentState2,
-            Dictionary<ulong, double[]> curStrategy,
-            Dictionary<ulong, double[]> cumRegret,
-            Dictionary<ulong, double[]> cumStrategy,
+            Dictionary<InformationSet, double[]> curStrategy,
+            Dictionary<InformationSet, double[]> cumRegret,
+            Dictionary<InformationSet, double[]> cumStrategy,
             double cfProb1, double cfProb2)
         {
             if (gameState.Phase == HandPhase.DealNextStreet) // chance node, so dealer turn
@@ -148,18 +194,18 @@ namespace PokerBot2.Agents.CFR
             // Compute the utils. For player 0, util = recursive CFR (since we pick player's 0 pnl for leaf node)
             // For player 1, since it's 0-sum game, util = -1 * recursive CFR.
             double expectedUtil, utilFold, utilCall, utilRaise;
-            ulong infosetHash;
+            InformationSet infoset;
             if (gameState.CurrentPlayer == 0)
             {
-                infosetHash = InformationSet.GetHash(history, board, gameState.BoardCount,
+                infoset = new InformationSet(history, board[..gameState.BoardCount],
                     agentState1.lowCard, agentState1.highCard);
             } else
             {
-                infosetHash = InformationSet.GetHash(history, board, gameState.BoardCount,
+                infoset = new InformationSet(history, board[..gameState.BoardCount],
                     agentState2.lowCard, agentState2.highCard);
             }
 
-            var strategy = GetOrAddUniformDefault(curStrategy, infosetHash);
+            var strategy = GetOrAddUniformDefault(curStrategy, infoset);
 
             // Fold action:
             GameState foldGameState = Arena.Act(in gameState, PlayType.Fold, 0, out var historyFoldEntry);
@@ -257,8 +303,8 @@ namespace PokerBot2.Agents.CFR
                 + utilRaise * strategy[(int)Definitions.Action.POT_RAISE_OR_ALLIN];
 
             // Update regret and cumulative strategy
-            var cumRegretInfoset = GetOrAddZeroDefault(cumRegret, infosetHash);
-            var cumStrategyInfoset = GetOrAddZeroDefault(cumStrategy, infosetHash);
+            var cumRegretInfoset = GetOrAddZeroDefault(cumRegret, infoset);
+            var cumStrategyInfoset = GetOrAddZeroDefault(cumStrategy, infoset);
             double cfProbCurPlayer, cfProdRestPlayers;
             if (gameState.CurrentPlayer == 0)
             {
