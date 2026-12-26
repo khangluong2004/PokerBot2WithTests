@@ -13,7 +13,7 @@ namespace PokerBot2.Agents.CFR
         private static void CacheTrainingData(Dictionary<ulong, double[]> cumStrategy)
         {
             string path = Path.Combine(AppContext.BaseDirectory, CFRHeadupTraining.path);
-            using var file = File.OpenWrite(path);
+            using var file = File.Create(path);
             foreach (var (key, val) in cumStrategy)
             {
                 file.Write(MemoryMarshal.AsBytes(new ReadOnlySpan<ulong>(in key)));
@@ -51,6 +51,7 @@ namespace PokerBot2.Agents.CFR
             CFRAgentState player1State = new();
             for (int i = 0; i < numIteration; i++)
             {
+                history.Clear();
                 PrepDealBlindCFR(history, board,
                     player0Card1, player0Card2,
                     player1Card1, player1Card2,
