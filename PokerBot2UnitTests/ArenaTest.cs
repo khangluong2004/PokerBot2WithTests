@@ -204,7 +204,10 @@ namespace PokerBot2UnitTests
                     Assert.That((history[0] >> (6 * i)) & 0b11_1111, Is.EqualTo(board[i]));
                 }
                 Assert.That(history[1], Is.EqualTo(1100));
-                Assert.That(history.Skip(2).Select(h => (h & 0b1111, h >> 4)),
+                // The showdown flag is the sign bit, and the player who lost has it too
+                Assert.That(history[0], Is.Negative);
+                Assert.That(history.Skip(2), Is.All.Negative);
+                Assert.That(history.Skip(2).Select(h => (h & 0b1111, (h << 1) >> 5)),
                     Is.EqualTo(new[] { (0, 200), (1, 300), (2, -500) }));
             });
         }
@@ -257,7 +260,7 @@ namespace PokerBot2UnitTests
                 Assert.That(agents[1].Stack, Is.EqualTo(400.0 / 3 + 250).Within(1e-9));
                 Assert.That(agents[0].Stack, Is.EqualTo(400.0 / 3 + 250 + 200).Within(1e-9));
                 Assert.That(agents[3].Stack, Is.EqualTo(0));
-                Assert.That(history.Skip(2).Select(h => (h & 0b1111, h >> 4)),
+                Assert.That(history.Skip(2).Select(h => (h & 0b1111, (h << 1) >> 5)),
                     Is.EqualTo(new[] { (0, 83), (1, 83), (2, 33), (3, -200) }));
             });
         }

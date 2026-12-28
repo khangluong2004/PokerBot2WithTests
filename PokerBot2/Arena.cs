@@ -28,7 +28,8 @@ namespace PokerBot2
         // - New street dealt: DEALER_HISTORY_STATE (playerId 11, every other bit 0)
         // - Showdown (at the end of the hand, after the last Play): 1 number with 30 bits for 5 card on board
         //   (6 bits each, board[0] first), 1 number for the pot size (integer part), followed by numPlayers numbers
-        //   for each player: first 4 bits for playerId, the rest for their PnL (integer part, signed, decode with >> 4)
+        //   for each player: first 4 bits for playerId, next 27 bits for their PnL (integer part, signed, decode with
+        //   (entry << 1) >> 5). The board and the players' numbers also have the top bit set (IS_SHOWDOWN_SHIFT)
         // Concrete List (not IList) so Add is not an interface call; capacity is kept across hands
         readonly List<int> history = new(256);
         // Where the parts of a history entry are. A bet action from bit 0: player id, 1 unused bit, total bet, flags
@@ -39,6 +40,9 @@ namespace PokerBot2
         public const int BET_MASK = (1 << BET_BITS) - 1;
         public const int FOLD_BIT = BET_SHIFT + BET_BITS; // 20
         public const int ALL_IN_BIT = FOLD_BIT + 1; // 21
+        // Use the top bit to mark if showdown or not. Set it with |, not +: it's also the sign bit, so it's already set in
+        // a negative PnL, and adding it again would overflow and clear it
+        public const int IS_SHOWDOWN_SHIFT = 31;
         // Bits per card in the showdown's board entry
         public const int CARD_BITS = 6;
         readonly Game game;
@@ -149,13 +153,26 @@ namespace PokerBot2
         public static int EncodeHistoryShowdownBoard(Span<int> board)
         {
             return board[0] + (board[1] << CARD_BITS) + (board[2] << (2 * CARD_BITS)) + (board[3] << (3 * CARD_BITS))
-                + (board[4] << (4 * CARD_BITS));
+                + (board[4] << (4 * CARD_BITS)) | (1 << IS_SHOWDOWN_SHIFT);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int EncodeHistoryShowdownPnL(int playerId, double pnl)
         {
-            return playerId + (((int) pnl) << PLAYER_ID_BITS);
+            // | and not +, or players who lost chips wouldn't have the flag (see IS_SHOWDOWN_SHIFT)
+            return playerId + (((int) pnl) << PLAYER_ID_BITS) | (1 << IS_SHOWDOWN_SHIFT);
+        }
+
+        // No need to optimized, as this is used for debugging only
+        // TODO: Finish this. Prob need the full history, to distinguish between the showdown option
+        public static string DecodeHistoryToDisplay(int historyEntry)
+        {
+            if (historyEntry == DEALER_HISTORY_STATE)
+            {
+                return "DealerTurn";
+            }
+
+            return "";
         }
 
         // The player's total bet so far in the current betting round, decoded from the history (integer part, 0 if they

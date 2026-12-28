@@ -681,9 +681,16 @@ On fixed boards the gap is small. Each hand costs Two Plus Two 2 lookups instead
 
 | Entry | Encoding |
 |---|---|
-| Bet action (blind, call, raise, all-in, fold) | bits 0–3 `playerId`, bit 4 reserved (showdown flag, unused), bits 5–19 the player's **total bet in this betting round** (integer part, 0 for a fold), bit 20 fold (`Arena.FOLD_BIT`), bit 21 all-in (`Arena.ALL_IN_BIT`) |
+| Bet action (blind, call, raise, all-in, fold) | bits 0–3 `playerId`, bit 4 unused, bits 5–19 the player's **total bet in this betting round** (integer part, 0 for a fold), bit 20 fold (`Arena.FOLD_BIT`), bit 21 all-in (`Arena.ALL_IN_BIT`) |
 | New street dealt | `Arena.DEALER_HISTORY_STATE` (`11`) |
-| Showdown, written at the end of `HandleShowdown` | 1 entry for the board: 5 cards × 6 bits, `board[0]` lowest. Then 1 entry for the pot (integer part). Then 1 entry per player in seat order: bits 0–3 `playerId`, upper bits the signed PnL (integer part, decode with `entry >> 4`) |
+| Showdown, written at the end of `HandleShowdown` | 1 entry for the board: bits 0–29 the 5 cards (6 bits each, `board[0]` lowest), bit 31 set (`Arena.IS_SHOWDOWN_SHIFT`). Then 1 entry for the pot (integer part, no flag). Then 1 entry per player in seat order: bits 0–3 `playerId`, bits 4–30 the signed PnL (integer part, decode with `(entry << 1) >> 5`), bit 31 set |
+
+`Arena.IS_SHOWDOWN_SHIFT` is the top bit (31). It's there for displaying the history (`Arena.DecodeHistoryToDisplay`): it tells the showdown's board and PnL entries apart from bet actions and new streets, which never set it.
+
+- **Checking it**: the top bit is the sign bit of an `int`, so `entry < 0` is enough.
+- **Setting it**: use `|`, not `+`. A negative PnL already has the sign bit set, so adding `1 << 31` would overflow and clear it, and players who lost chips would have no flag.
+- **Which showdown entry it is** comes from the order, not from the bit: the board, then the pot, then the players.
+- **Reading the PnL**: a plain `entry >> 4` would read the flag as part of the number. `(entry << 1) >> 5` drops the flag and keeps the PnL's sign.
 
 `Arena.GetRoundBet(history, playerId)` decodes a player's current bet in the round. The other shifts and masks are constants in `Arena` too (`PLAYER_ID_MASK`, `BET_SHIFT`, `BET_MASK`, `CARD_BITS`).
 

@@ -1,5 +1,6 @@
 ﻿using System.Runtime.InteropServices;
 using System.IO.Hashing;
+using PokerBot2.GameSpace;
 
 namespace PokerBot2.Agents.CFR.Definitions
 {
@@ -15,6 +16,13 @@ namespace PokerBot2.Agents.CFR.Definitions
             this.holeLowCard = holeLowCard;
             this.holeHighCard = holeHighCard;
             this.history = [.. history];
+        }
+
+        public override string ToString()
+        {
+            return $"[HoleCard: {Game.CardToString(this.holeLowCard)} {Game.CardToString(this.holeHighCard)}; " +
+                $"Board: {string.Join(",", board.Select(card => Game.CardToString(card)))}; " +
+                $"History:]";
         }
 
         public override int GetHashCode()
