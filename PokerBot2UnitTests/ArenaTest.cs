@@ -91,6 +91,13 @@ namespace PokerBot2UnitTests
                 .GetValue(arena)!;
         }
 
+        // The players' showdown entries come after the board and the pot. The hole cards are (0, 0) for a player who folded
+        private static IEnumerable<(int id, (int card1, int card2) hole, int pnl)> ShowdownPlayers(IList<int> showdown)
+        {
+            return showdown.Skip(2)
+                .Select(h => (h & 0b1111, ((h >> 4) & 0b11_1111, (h >> 10) & 0b11_1111), ((h >> 16) & 0x7FFF) - 8192));
+        }
+
         private static int[] Cards(params string[] cardStrings)
         {
             return [.. cardStrings.Select(Game.StringToCard)];
@@ -197,18 +204,33 @@ namespace PokerBot2UnitTests
                 Assert.That(agents[1].Stack, Is.EqualTo(800));
                 Assert.That(agents[2].Stack, Is.EqualTo(0));
 
-                // Showdown history: board, pot, then id + PnL per player
+                // Showdown history: board, pot, then id + hole cards + PnL per player
                 Assert.That(history, Has.Count.EqualTo(5));
                 for (int i = 0; i < 5; i++)
                 {
                     Assert.That((history[0] >> (6 * i)) & 0b11_1111, Is.EqualTo(board[i]));
                 }
-                Assert.That(history[1], Is.EqualTo(1100));
-                // The showdown flag is the sign bit, and the player who lost has it too
-                Assert.That(history[0], Is.Negative);
-                Assert.That(history.Skip(2), Is.All.Negative);
-                Assert.That(history.Skip(2).Select(h => (h & 0b1111, (h << 1) >> 5)),
-                    Is.EqualTo(new[] { (0, 200), (1, 300), (2, -500) }));
+                Assert.That(history[1] & int.MaxValue, Is.EqualTo(1100));
+                // The showdown flag is the sign bit. Every entry has it, also the player who lost
+                Assert.That(history, Is.All.Negative);
+                Assert.That(ShowdownPlayers(history),
+                    Is.EqualTo(new[] { (0, agents[0].Hole, 200), (1, agents[1].Hole, 300), (2, agents[2].Hole, -500) }));
+            });
+        }
+
+        [Test]
+        // The biggest win at a full table (everyone all-in) and the biggest loss both fit next to the hole cards.
+        public void EncodeHistoryShowdownPnL_ShouldKeepEveryPart_WhenEveryoneIsAllIn()
+        {
+            int maxWin = (Game.MAX_PLAYERS - 1) * (int) Game.STACK;
+            int[] showdown = [0, 0, Arena.EncodeHistoryShowdownPnL(15, 51, 50, maxWin),
+                Arena.EncodeHistoryShowdownPnL(0, 0, 1, -Game.STACK)];
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(ShowdownPlayers(showdown),
+                    Is.EqualTo(new[] { (15, (51, 50), maxWin), (0, (0, 1), -(int) Game.STACK) }));
+                Assert.That(showdown.Skip(2), Is.All.Negative, "Both have the showdown flag");
             });
         }
 
@@ -260,8 +282,9 @@ namespace PokerBot2UnitTests
                 Assert.That(agents[1].Stack, Is.EqualTo(400.0 / 3 + 250).Within(1e-9));
                 Assert.That(agents[0].Stack, Is.EqualTo(400.0 / 3 + 250 + 200).Within(1e-9));
                 Assert.That(agents[3].Stack, Is.EqualTo(0));
-                Assert.That(history.Skip(2).Select(h => (h & 0b1111, (h << 1) >> 5)),
-                    Is.EqualTo(new[] { (0, 83), (1, 83), (2, 33), (3, -200) }));
+                // Seat 3 folded, so their loss is there but their aces stay hidden
+                Assert.That(ShowdownPlayers(history), Is.EqualTo(new[] {
+                    (0, agents[0].Hole, 83), (1, agents[1].Hole, 83), (2, agents[2].Hole, 33), (3, (0, 0), -200) }));
             });
         }
 
@@ -334,12 +357,13 @@ namespace PokerBot2UnitTests
 
             var shown = agents.Select(a => (a.Id, a.Hole.card1, a.Hole.card2)).ToArray();
             // The showdown history starts with the board (6 bits per card), then the pot, then 1 entry per player
-            var history = History(arena);
-            int boardEntry = history[history.Count - agents.Count - 2];
+            var showdown = History(arena).TakeLast(2 + agents.Count).ToList();
+            int boardEntry = showdown[0];
             var board = Enumerable.Range(0, 5).Select(i => (boardEntry >> (6 * i)) & 0b11_1111).ToArray();
             Assert.Multiple(() =>
             {
                 Assert.That(agents[1].NumCard, Is.LessThan(5), "The all-in player never saw the river through Play");
+                Assert.That(ShowdownPlayers(showdown).Select(p => (p.id, p.hole.card1, p.hole.card2)), Is.EqualTo(shown));
                 foreach (var agent in agents)
                 {
                     Assert.That(agent.Witnessed, Has.Count.EqualTo(1));
@@ -611,10 +635,33 @@ namespace PokerBot2UnitTests
 
             Assert.Multiple(() =>
             {
-                Assert.That(entry, Is.EqualTo(Arena.EncodeHistoryBetState(0, 0, 1, 0)));
+                // The fold entry keeps the small blind the player had already put in
+                Assert.That(entry, Is.EqualTo(Arena.EncodeHistoryBetState(0, Game.SMALL_BLIND, 1, 0)));
                 Assert.That(state.Phase, Is.EqualTo(HandPhase.Finished));
                 Assert.That(state.Winner, Is.EqualTo(1));
                 Assert.That(pnl, Is.EqualTo(new double[] { -Game.SMALL_BLIND, Game.SMALL_BLIND }));
+            });
+        }
+
+        [Test]
+        // A fold's history entry has what the player had already bet in this betting round, without earlier rounds.
+        public void Act_ShouldKeepRoundBetInEntry_WhenFolding()
+        {
+            var state = Arena.NewHand(0, [Game.STACK, Game.STACK], Cards("A♠", "A♦", "K♠", "K♦"));
+            state = Arena.Act(in state, PlayType.Call, state.ToCall, out _);
+            state = Arena.Act(in state, PlayType.Call, state.ToCall, out _);
+            state = Arena.DealStreet(in state, Cards("2♣", "7♦", "9♥", "J♠", "3♣"));
+            // On the flop player 1 bets 50, player 0 raises to 150 and player 1 folds
+            state = Arena.Act(in state, PlayType.Raise, 50, out int betEntry);
+            state = Arena.Act(in state, PlayType.Raise, 150, out int raiseEntry);
+            state = Arena.Act(in state, PlayType.Fold, 0, out int foldEntry);
+            List<int> history = [Arena.EncodeHistoryDealState(), betEntry, raiseEntry, foldEntry];
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(foldEntry, Is.EqualTo(Arena.EncodeHistoryBetState(1, 50, 1, 0)));
+                Assert.That(Arena.GetRoundBet(history, 1), Is.EqualTo(50));
+                Assert.That(Arena.GetRoundBet(history, 0), Is.EqualTo(150));
             });
         }
 

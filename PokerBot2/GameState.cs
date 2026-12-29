@@ -179,7 +179,7 @@ namespace PokerBot2
             if (type == PlayType.Fold)
             {
                 folded |= bit;
-                entry = Arena.EncodeHistoryBetState(ids[cur], 0, 1, 0);
+                entry = Arena.EncodeHistoryBetState(ids[cur], (int)roundBet[cur], 1, 0);
             }
             else if (type == PlayType.AllIn)
             {
