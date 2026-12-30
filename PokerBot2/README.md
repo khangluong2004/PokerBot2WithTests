@@ -683,7 +683,7 @@ On fixed boards the gap is small. Each hand costs Two Plus Two 2 lookups instead
 |---|---|
 | Bet action (blind, call, raise, all-in, fold) | bits 0–3 `playerId`, bits 4–19 the player's **total bet in this betting round** (integer part, for a fold what they had already bet), bit 20 fold (`Arena.FOLD_BIT`), bit 21 all-in (`Arena.ALL_IN_BIT`) |
 | New street dealt | `Arena.DEALER_HISTORY_STATE` (`11`) |
-| Showdown, written at the end of `HandleShowdown` | 1 entry for the board: bits 0–29 the 5 cards (6 bits each, `board[0]` lowest), bit 31 set (`Arena.IS_SHOWDOWN_SHIFT`). Then 1 entry for the pot: bits 0–30 the pot (integer part, decode with `entry & int.MaxValue`), bit 31 set. Then 1 entry per player in seat order: bits 0–3 `playerId`, bits 4–9 and 10–15 the hole cards (both 0 if they folded), bits 16–30 the PnL (integer part) + `Arena.PNL_OFFSET` (8,192), bit 31 set |
+| Showdown, written at the end of `HandleShowdown` | 1 entry for the board: bits 0–29 the 5 cards (6 bits each, `board[0]` lowest), bit 31 set (`Arena.IS_SHOWDOWN_SHIFT`). Then 1 entry for the pot: bits 0–30 the pot (integer part, decode with `entry & int.MaxValue`), bit 31 set. Then 1 entry per player in seat order: bits 0–3 `playerId`, bits 4–9 and 10–15 the hole cards (both 0 if they folded), bits 16–30 the PnL (integer part) + `Arena.PNL_OFFSET` (`Game.STACK`, 2,500), bit 31 set |
 
 `Arena.IS_SHOWDOWN_SHIFT` is the top bit (31). It's there for displaying the history (`Arena.DecodeHistoryToDisplay`): it tells the showdown's entries (board, pot and players) apart from bet actions and new streets, which never set it.
 
@@ -691,7 +691,7 @@ On fixed boards the gap is small. Each hand costs Two Plus Two 2 lookups instead
 - **Setting it**: use `|`, not `+`. Adding `1 << 31` to a negative number, which already has the sign bit set, would overflow and clear the flag.
 - **Which showdown entry it is** comes from the order, not from the bit: the board, then the pot, then the players.
 - **Reading the hole cards**: the first is `(entry >> Arena.PLAYER_ID_BITS) & Arena.CARD_MASK`, and the second is `Arena.CARD_BITS` further up.
-- **Reading the PnL**: `((entry >> Arena.PNL_SHIFT) & Arena.PNL_MASK) - Arena.PNL_OFFSET`. A signed 15-bit number stops at 16,383, and winning a 9-player all-in is 20,000. A player can't lose more than their stack, so the offset gives most of the range to wins: −8,192 to 24,575.
+- **Reading the PnL**: `((entry >> Arena.PNL_SHIFT) & Arena.PNL_MASK) - Arena.PNL_OFFSET`. A signed 15-bit number stops at 16,383, and winning a 9-player all-in is 20,000. A player can't lose more than their stack, so an offset of one stack leaves the rest of the range for wins: −2,500 to 30,267.
 - **Players who folded** have their loss in the entry, but not their cards, the same as in `WitnessShowdown`. Both cards are 0, which no real hand has, so `card1 == card2` means they folded.
 
 `Arena.GetRoundBet(history, playerId)` decodes a player's current bet in the round. A player who folded keeps the bet they had made before folding, so check `Arena.FOLD_BIT` to see who is out. The other shifts and masks are constants in `Arena` too (`PLAYER_ID_MASK`, `BET_SHIFT`, `BET_MASK`, `CARD_BITS`, `CARD_MASK`, `PNL_SHIFT`, `PNL_MASK`, `PNL_OFFSET`).
@@ -888,7 +888,7 @@ What the measurements say:
 ## Known limitations
 
 - The bet field is 16 bits, so totals above 65,535 don't fit. The default table (at most 9 × 2,500 = 22,500 chips) is safe, but much larger stacks are not.
-- The showdown's PnL field holds −8,192 to 24,575. That's enough for stacks of 3,071 chips at 9 players or 8,192 heads-up.
+- The showdown's PnL field holds −`Game.STACK` to 32,767 − `Game.STACK`, so every hand has to start with at most `Game.STACK` chips per player (checked by `Debug.Assert` only). `Game.STACK` itself can go up to 3,640 at 9 players or 16,383 heads-up.
 - `EvalHandRank` takes exactly 7 cards (5 board + 2 hole). For the flop or the turn, use `EvalHand` / `EvalHandValue`.
 - The history only keeps integer parts. Use `toCall` / `minRaise` for exact amounts.
 - Hands that end because everyone else folded don't write showdown entries.

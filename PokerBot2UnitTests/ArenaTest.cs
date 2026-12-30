@@ -95,7 +95,7 @@ namespace PokerBot2UnitTests
         private static IEnumerable<(int id, (int card1, int card2) hole, int pnl)> ShowdownPlayers(IList<int> showdown)
         {
             return showdown.Skip(2)
-                .Select(h => (h & 0b1111, ((h >> 4) & 0b11_1111, (h >> 10) & 0b11_1111), ((h >> 16) & 0x7FFF) - 8192));
+                .Select(h => (h & 0b1111, ((h >> 4) & 0b11_1111, (h >> 10) & 0b11_1111), ((h >> 16) & 0x7FFF) - 2500));
         }
 
         private static int[] Cards(params string[] cardStrings)
@@ -452,8 +452,12 @@ namespace PokerBot2UnitTests
         {
             var random = new Random(seed);
             var agents = Agents(numPlayer);
+            // Stacks carry over between hands. The whole table shares one Game.STACK, so nobody can start a hand with
+            // more than that, which the PnL in the showdown history needs (see Arena.PNL_OFFSET)
+            double startStack = Game.STACK / numPlayer;
             foreach (var agent in agents)
             {
+                agent.Stack = startStack;
                 agent.Policy = (a, toCall, minRaise) =>
                 {
                     double raiseBet = toCall + minRaise + (random.Next(2) == 0 ? 0 : Game.BIG_BLIND);
@@ -480,10 +484,10 @@ namespace PokerBot2UnitTests
 
             for (int hand = 0; hand < hands; hand++)
             {
-                // Reset the whole table once someone busts, so stacks stay within the 15-bit history encoding
+                // Reset the whole table once someone busts, so everyone keeps playing
                 if (agents.Any(a => a.Stack < Game.BIG_BLIND))
                 {
-                    agents.ForEach(a => a.Stack = Game.STACK);
+                    agents.ForEach(a => a.Stack = startStack);
                 }
                 double total = agents.Sum(a => a.Stack);
                 var before = agents.Select(a => a.Stack).ToArray();
@@ -524,9 +528,9 @@ namespace PokerBot2UnitTests
 
         // Regression: with fractional amounts (after split pots), an exact min raise toCall + minRaise could
         // round 1 ulp below the min raise, and recomputing totalBet + toCall could make a call look like a raise.
-        // These seeds hit it before the fix (min raise assert failed).
-        [TestCase(5882, 4)]
-        [TestCase(14203, 5)]
+        // These seeds hit it: the min raise assert fails if it doesn't allow for CHIP_EPSILON.
+        [TestCase(2887, 4)]
+        [TestCase(419, 5)]
         public void RoundPlay_ShouldAcceptExactMinRaise_WithFractionalAmounts(int seed, int numPlayer)
         {
             PlayRandomHands(seed, numPlayer, 2000);

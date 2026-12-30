@@ -155,6 +155,7 @@ namespace PokerBot2.Agents.CFR
         public void Reset(int playerId, int position)
         {
             this.id = playerId;
+            this.agentState = new CFRAgentState();
         }
 
         public void WitnessShowdown(ReadOnlySpan<int> board, ReadOnlySpan<(int playerId, int card1, int card2)> shownHands)

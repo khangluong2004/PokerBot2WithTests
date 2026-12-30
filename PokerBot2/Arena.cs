@@ -47,12 +47,14 @@ namespace PokerBot2
         // Bits per card in the showdown's board and player entries
         public const int CARD_BITS = 6;
         public const int CARD_MASK = (1 << CARD_BITS) - 1;
-        // A player's showdown entry from bit 0: player id, 2 hole cards, PnL + PNL_OFFSET. The offset keeps the field
-        // positive and leaves most of its range for wins, which can be 8 times a stack: PnLs from -8,192 to 24,575 fit
+        // A player's showdown entry from bit 0: player id, 2 hole cards, PnL + PNL_OFFSET. A player can't lose more than
+        // the stack they start the hand with, so the offset keeps the field positive and leaves the rest of its range for
+        // wins, which can be 8 times a stack: PnLs from -2,500 to 30,267 fit. Needs every hand to start with at most
+        // Game.STACK chips
         public const int PNL_SHIFT = PLAYER_ID_BITS + 2 * CARD_BITS; // 16
         public const int PNL_BITS = IS_SHOWDOWN_SHIFT - PNL_SHIFT; // 15
         public const int PNL_MASK = (1 << PNL_BITS) - 1;
-        public const int PNL_OFFSET = 8192;
+        public const int PNL_OFFSET = Game.STACK;
         readonly Game game;
         // Total PnL of each seat over every hand played (seat = index in the agent list given to the constructor). One
         // entry per seat up to Game.MAX_PLAYERS, for the vector subtraction in HandleEarlyFinish
@@ -223,21 +225,23 @@ namespace PokerBot2
                             $"{Game.CardToString(showdownCards[2])}," +
                             $"{Game.CardToString(showdownCards[3])}," +
                             $"{Game.CardToString(showdownCards[4])}");
-                        countShowDown++;
-                        continue;
                     } else if (countShowDown == 1)
                     {
                         // Second: pot
                         // Unset the showdown flag
                         int pot = historyEntry & (~(1 << IS_SHOWDOWN_SHIFT));
                         displayHistory.Add($"ShowdownPot| {pot}");
-                        countShowDown++;
-                        continue;
                     } else if (countShowDown == 2)
                     {
-                        // TODO: Finish the player pnl + hand branch
-                        continue;
+                        // Then: player pnl and hand
+                        int playerId = historyEntry & PLAYER_ID_MASK;
+                        int card1 = (historyEntry >> PLAYER_ID_BITS) & CARD_MASK;
+                        int card2 = (historyEntry >> (PLAYER_ID_BITS + CARD_BITS)) & CARD_MASK;
+                        int pnl = ((historyEntry >> PNL_SHIFT) & PNL_MASK) - PNL_OFFSET;
+                        displayHistory.Add($"ShowdownPlayer| id={playerId}| card1={card1}| card2={card2}| pnl={pnl}");
                     }
+                    countShowDown++;
+                    continue;
                 }
             }
             

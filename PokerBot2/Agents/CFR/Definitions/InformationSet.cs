@@ -22,7 +22,7 @@ namespace PokerBot2.Agents.CFR.Definitions
         {
             return $"[HoleCard: {Game.CardToString(this.holeLowCard)} {Game.CardToString(this.holeHighCard)}; " +
                 $"Board: {string.Join(",", board.Select(card => Game.CardToString(card)))}; " +
-                $"History:]";
+                $"History: ({string.Join("\n", Arena.DecodeHistoryToDisplay(history))})]";
         }
 
         public override int GetHashCode()
