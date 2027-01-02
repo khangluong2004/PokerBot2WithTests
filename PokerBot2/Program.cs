@@ -37,7 +37,8 @@ int player0Card1 = Game.StringToCard("A♣"), player0Card2 = Game.StringToCard("
 int player1Card1 = Game.StringToCard("J♠"), player1Card2 = Game.StringToCard("10♠");
 
 Dictionary<InformationSet, double[]> cumStrategy = CFRHeadupTraining.TrainCFRHeadupSingleHand(
-    100,
+    1000,
+    0.2,
     board,
     player0Card1,
     player0Card2,
@@ -51,9 +52,13 @@ Logger.DebugOnlyConsoleLog($"Player0: {Game.CardToString(player0Card1)} | {Game.
 
 foreach ( var (infoSet, strategy) in cumStrategy)
 {
+    // Unreachable branch might have bogus strategy 
+    Logger.DebugOnlyConsoleLog($"InfosetHash: {infoSet.GetHashCode()}");
     Logger.DebugOnlyConsoleLog($"{infoSet}");
     string strategyDisplay = "Strategy: ";
     double normalize = strategy.Sum();
+
+    // Skip the one
     foreach (PokerBot2.Agents.CFR.Definitions.Action action in 
         Enum.GetValues<PokerBot2.Agents.CFR.Definitions.Action>())
     {

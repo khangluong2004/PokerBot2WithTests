@@ -1,5 +1,6 @@
 ﻿using PokerBot2.Agents.CFR.Definitions;
 using PokerBot2.GameSpace;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -38,10 +39,13 @@ namespace PokerBot2.Agents.CFR
 
         // Used mostly for test run 
         public static Dictionary<InformationSet, double[]> TrainCFRHeadupSingleHand(int numIteration,
+            double resetFrac,
             Span<int> board,
             int player0Card1, int player0Card2,
             int player1Card1, int player1Card2)
         {
+            Debug.Assert(0 <= resetFrac && resetFrac <= 1, $"Invalid range of resetFrac: {resetFrac}. Should be 0 to 1");
+
             // All of these dict maps InfoSet -> sth
             Dictionary<InformationSet, double[]> cumRegret = new();
             Dictionary<InformationSet, double[]> cumStrategy = new();
@@ -52,14 +56,25 @@ namespace PokerBot2.Agents.CFR
             GameState gameState = default;
             CFRAgentState player0State = new();
             CFRAgentState player1State = new();
+            bool midwayReset = false;
             for (int i = 0; i < numIteration; i++)
             {
                 history.Clear();
+                // Reset the cumStrategy and cumRegret after resetFrac
+                // to reduce the erroneous regret from initial iterations
+                // when strategy is random initialized
+                if (i == (int) (numIteration * resetFrac))
+                {
+                    cumRegret.Clear();
+                    cumStrategy.Clear();
+                    midwayReset = true;
+                }
                 PrepDealBlindCFR(history, board,
                     player0Card1, player0Card2,
                     player1Card1, player1Card2,
                     gameState, player0State, player1State,
-                    cumRegret, cumStrategy, curStrategy);
+                    cumRegret, cumStrategy, curStrategy, midwayReset);
+                midwayReset = false;
             }
 
             return cumStrategy;
@@ -100,7 +115,7 @@ namespace PokerBot2.Agents.CFR
                     player0Card1, player0Card2,
                     player1Card1, player1Card2,
                     gameState, player0State, player1State,
-                    cumRegret, cumStrategy, curStrategy);
+                    cumRegret, cumStrategy, curStrategy, false);
             }
 
             return cumStrategy;
@@ -115,7 +130,8 @@ namespace PokerBot2.Agents.CFR
             CFRAgentState player1State,
             Dictionary<InformationSet, double[]> cumRegret,
             Dictionary<InformationSet, double[]> cumStrategy,
-            Dictionary<InformationSet, double[]> curStrategy)
+            Dictionary<InformationSet, double[]> curStrategy,
+            bool midwayReset)
         {
             player0State = CFRHeadupAgent.ReceiveDealtCard(player0State, player0Card1, player0Card2);
             player1State = CFRHeadupAgent.ReceiveDealtCard(player1State, player1Card1, player1Card2);
@@ -133,7 +149,7 @@ namespace PokerBot2.Agents.CFR
             history.Add(Arena.EncodeHistoryBetState(0, smallBlindAmount, 0, 0));
             history.Add(Arena.EncodeHistoryBetState(1, bigBlindAmount, 0, 0));
             CFR(history, board, gameState, player0StatePostBlind, player1StatePostBlind, curStrategy, cumRegret,
-                cumStrategy, 1, 1);
+                cumStrategy, 1, 1, midwayReset);
         }
 
 
@@ -173,7 +189,8 @@ namespace PokerBot2.Agents.CFR
             Dictionary<InformationSet, double[]> curStrategy,
             Dictionary<InformationSet, double[]> cumRegret,
             Dictionary<InformationSet, double[]> cumStrategy,
-            double cfProb1, double cfProb2)
+            double cfProb1, double cfProb2,
+            bool midwayReset)
         {
             if (gameState.Phase == HandPhase.DealNextStreet) // chance node, so dealer turn
             {
@@ -182,7 +199,7 @@ namespace PokerBot2.Agents.CFR
                 gameState = Arena.DealStreet(in gameState, board);
                 history.Add(Arena.EncodeHistoryDealState());
                 var util = CFR(history, board, gameState, agentState1, agentState2,
-                    curStrategy, cumRegret, cumStrategy, cfProb1, cfProb2);
+                    curStrategy, cumRegret, cumStrategy, cfProb1, cfProb2, midwayReset);
                 // Backtrack history
                 history.RemoveAt(history.Count - 1);
                 return util;
@@ -209,6 +226,7 @@ namespace PokerBot2.Agents.CFR
                     agentState2.lowCard, agentState2.highCard);
             }
 
+            // Get the curStrategy
             var strategy = GetOrAddUniformDefault(curStrategy, infoset);
 
             // Fold action:
@@ -222,7 +240,7 @@ namespace PokerBot2.Agents.CFR
                     foldGameState, foldAgentState1, agentState2, 
                     curStrategy, cumRegret, cumStrategy,
                     cfProb1 * strategy[(int) Definitions.Action.FOLD],
-                    cfProb2);
+                    cfProb2, midwayReset);
                 // backtrack
                 history.RemoveAt(history.Count - 1);
             } else
@@ -234,7 +252,7 @@ namespace PokerBot2.Agents.CFR
                     foldGameState, agentState1, foldAgentState2,
                     curStrategy, cumRegret, cumStrategy,
                     cfProb1,
-                    cfProb2 * strategy[(int)Definitions.Action.FOLD]);
+                    cfProb2 * strategy[(int)Definitions.Action.FOLD], midwayReset);
                 // backtrack
                 history.RemoveAt(history.Count - 1);
             }
@@ -251,7 +269,7 @@ namespace PokerBot2.Agents.CFR
                     callGameState, callAgentState1, agentState2,
                     curStrategy, cumRegret, cumStrategy,
                     cfProb1 * strategy[(int)Definitions.Action.CALL],
-                    cfProb2);
+                    cfProb2, midwayReset);
                 // backtrack
                 history.RemoveAt(history.Count - 1);
             }
@@ -264,7 +282,7 @@ namespace PokerBot2.Agents.CFR
                     callGameState, agentState1, callAgentState2,
                     curStrategy, cumRegret, cumStrategy,
                     cfProb1,
-                    cfProb2 * strategy[(int)Definitions.Action.CALL]);
+                    cfProb2 * strategy[(int)Definitions.Action.CALL], midwayReset);
                 // backtrack
                 history.RemoveAt(history.Count - 1);
             }
@@ -283,7 +301,7 @@ namespace PokerBot2.Agents.CFR
                     raiseGameState, raiseAgentState1, agentState2,
                     curStrategy, cumRegret, cumStrategy,
                     cfProb1 * strategy[(int)Definitions.Action.POT_RAISE_OR_ALLIN],
-                    cfProb2);
+                    cfProb2, midwayReset);
                 // backtrack
                 history.RemoveAt(history.Count - 1);
             }
@@ -296,7 +314,7 @@ namespace PokerBot2.Agents.CFR
                     raiseGameState, agentState1, raiseAgentState2,
                     curStrategy, cumRegret, cumStrategy,
                     cfProb1,
-                    cfProb2 * strategy[(int)Definitions.Action.POT_RAISE_OR_ALLIN]);
+                    cfProb2 * strategy[(int)Definitions.Action.POT_RAISE_OR_ALLIN], midwayReset);
                 // backtrack
                 history.RemoveAt(history.Count - 1);
             }
@@ -343,7 +361,35 @@ namespace PokerBot2.Agents.CFR
                 }
             } else
             {
-                Array.Fill(strategy, 1.0 / ActionSet.NUM_ACTIONS);
+                // Keep the strategy as is after midway reset, if the regret are somehow all 0
+                if (!midwayReset)
+                {
+                    // Uniformly distribute the prob between the least negative action
+                    double maxRegret = double.MinValue;
+                    double count = 0;
+                    for (int i = 0; i < cumRegretInfoset.Length; i++)
+                    {
+                        if (cumRegretInfoset[i] > maxRegret)
+                        {
+                            maxRegret = cumRegretInfoset[i];
+                            count = 1;
+                        } else if (cumRegretInfoset[i] == maxRegret)
+                        {
+                            count++;
+                        }
+                    }
+
+                    for (int i = 0; i < strategy.Length; i++)
+                    {
+                        if (cumRegretInfoset[i] == maxRegret)
+                        {
+                            strategy[i] = 1.0 / count;
+                        } else
+                        {
+                            strategy[i] = 0;
+                        }
+                    }
+                }
             }
             
             // Return the player0's util, so need to flip the sign
